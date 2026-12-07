@@ -10,7 +10,7 @@
     <ItemGroup>
         <PackageReference Include="AWSSDK.Core" Version="4.0.102.16" />
       <PackageReference Include="AWSSDK.S3" Version="4.0.104.8" />
-      <PackageReference Include="Npgsql" Version="10.0.3" />
+      <PackageReference Include="Npgsql" Version="11.0.0" />
       <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
       <PackageReference Include="Parquet.Net" Version="4.25.0" />
       <!-- Override IronCompress's vulnerable transitive floor; keep Parquet.Net on its compatible major. -->
