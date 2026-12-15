@@ -1,94 +1,137 @@
-# NOTE (#400): the consumer-lag triggers below all watch `building-os-raw` subjects, i.e. they
-# describe an **ingest-role** worker (WORKER_ROLE=ingest). The Deployment in this file is
-# WORKER_ROLE=all, and scaling an "all" worker to maxReplicaCount > 1 would run the twin seed,
-# compaction and retention workers in every replica (no cross-replica exclusion). Repoint
-# `scaleTargetRef` at an ingest-role Deployment before applying this ScaledObject.
+# KEDA autoscaling for the ConnectorWorker **ingest** role (#400, #631).
+#
+# Scope: only `WORKER_ROLE=ingest` scales out. `all` and `lake` run single-replica — a second replica gains
+# nothing and only re-does the same lake work (#447) — and `control` is sized by hand. The Deployment below is
+# that ingest role; run `lake` (and `control`) as their own single-replica Deployments next to it
+# (docker-compose.roles.yaml is the worked split).
+#
+# Two kinds of load reach an ingest replica, and they need different signals:
+#
+# 1. gRPC GatewayIngress (the canonical path) publishes straight to `building-os.validated.telemetry` — it never
+#    touches BUILDING_OS_RAW, so no consumer lag reflects it. It is scaled on CPU (the `cpu` trigger). The
+#    commented `prometheus` trigger is the alternative on the accepted-frame rate; prefer it when JetStream, not
+#    the worker's CPU, is what saturates first (#625 / #626 measured exactly that on a shared host).
+#    A gRPC `StreamTelemetry` stream is long-lived and stays on the replica it connected to: a new replica only
+#    takes load when gateways reconnect. Scaling out therefore helps new/reconnecting streams, not the streams
+#    already open — give gateways a maximum connection lifetime (or reconnect policy) so load rebalances
+#    (docs/guides/gateway-onboarding-checklist.md "スループットと stream 分割").
+#
+# 2. The raw.* normalizers (MQTT / Hono / per-protocol connectors) read BUILDING_OS_RAW through durable consumers;
+#    their lag is the signal. Stream and consumer names must match the implementation — NatsStreamTopology and
+#    RawConnectorDurables — which ScaledObjectManifestTest checks.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
-  name: connector-worker-scaler
+  name: connector-worker-ingest-scaler
   namespace: building-os
 spec:
   scaleTargetRef:
-    name: connector-worker
+    name: connector-worker-ingest
   minReplicaCount: 1
   maxReplicaCount: 10
   pollingInterval: 15
   cooldownPeriod: 60
   triggers:
-    # Scale based on NATS JetStream consumer lag across all raw subjects
+    # gRPC ingest: CPU utilisation against the container's CPU request (requests.cpu must be set, below).
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: "70"
+    # Alternative for gRPC ingest — accepted frames/s across the ingest replicas, target per replica. Needs the
+    # Prometheus that scrapes the worker's OTLP metrics (observability profile / your monitoring stack).
+    # - type: prometheus
+    #   metadata:
+    #     serverAddress: "http://prometheus.monitoring.svc.cluster.local:9090"
+    #     query: 'sum(rate(building_os_ingress_messages_total{source="gateway-grpc",result="published"}[2m]))'
+    #     threshold: "5000"
+    # raw.* normalizers: JetStream consumer lag on BUILDING_OS_RAW, one trigger per durable.
     - type: nats-jetstream
       metadata:
         natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
         account: "$G"
-        stream: "building-os-raw"
-        consumer: "hvacreader"
+        stream: "BUILDING_OS_RAW"
+        consumer: "connectorworker-hvac"
         lagThreshold: "50"
     - type: nats-jetstream
       metadata:
         natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
         account: "$G"
-        stream: "building-os-raw"
-        consumer: "envreader"
+        stream: "BUILDING_OS_RAW"
+        consumer: "connectorworker-environmental"
         lagThreshold: "50"
     - type: nats-jetstream
       metadata:
         natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
         account: "$G"
-        stream: "building-os-raw"
-        consumer: "electricreader"
+        stream: "BUILDING_OS_RAW"
+        consumer: "connectorworker-electric"
         lagThreshold: "50"
     - type: nats-jetstream
       metadata:
         natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
         account: "$G"
-        stream: "building-os-raw"
-        consumer: "bacnetreader"
+        stream: "BUILDING_OS_RAW"
+        consumer: "connectorworker-bacnet"
         lagThreshold: "50"
     - type: nats-jetstream
       metadata:
         natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
         account: "$G"
-        stream: "building-os-raw"
-        consumer: "behaviorreader"
+        stream: "BUILDING_OS_RAW"
+        consumer: "connectorworker-behavior"
         lagThreshold: "50"
     - type: nats-jetstream
       metadata:
         natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
         account: "$G"
-        stream: "building-os-raw"
-        consumer: "bridgereader"
+        stream: "BUILDING_OS_RAW"
+        consumer: "connectorworker-mqtt"
+        lagThreshold: "50"
+    - type: nats-jetstream
+      metadata:
+        natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
+        account: "$G"
+        stream: "BUILDING_OS_RAW"
+        consumer: "connectorworker-hono"
         lagThreshold: "50"
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: connector-worker
+  name: connector-worker-ingest
   namespace: building-os
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: connector-worker
+      app: connector-worker-ingest
   template:
     metadata:
       labels:
-        app: connector-worker
+        app: connector-worker-ingest
     spec:
       containers:
         - name: connector-worker
           image: buildingos/connector-worker:latest
           env:
-            # Capability role (#400): all|ingest|lake|control. "all" is single-replica only —
-            # switch to "ingest" (and split lake/control into their own Deployments) before
-            # letting the ScaledObject above scale this out.
+            # Capability role (#400): only `ingest` is scaled by the ScaledObject above. Never point it at an
+            # `all` or `lake` worker.
             - name: WORKER_ROLE
-              value: "all"
+              value: "ingest"
             - name: NATS_URL
               valueFrom:
                 secretKeyRef:
                   name: building-os-secrets
                   key: nats-url
+            # gRPC GatewayIngress listener (unset → no listener, and the cpu trigger has nothing to scale on).
+            - name: GRPC_INGRESS_PORT
+              value: "5051"
+            # Required by the gRPC ingress (point_id → building/device metadata). Point at your OxiGraph service.
+            - name: OXIGRAPH_ENDPOINT
+              value: "http://oxigraph.building-os.svc.cluster.local:7878"
+          ports:
+            - name: grpc-ingress
+              containerPort: 5051
           resources:
             requests:
               memory: "128Mi"

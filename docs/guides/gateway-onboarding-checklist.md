@@ -87,6 +87,11 @@
   **再送時に元の `timestamp` を変えないこと**。送り直す時点の時刻を付け直すと別の読み取りとして残る。
   逆に、同じ point に同じ `timestamp` で別の値を送ると 1 件（後勝ち）として扱われる。
   N を大きくしても得られるのはレイテンシ×帯域の積ぶんだけで、既定 128 で十分飽和する。
+- **オートスケール（KEDA、#631）:** `kubernetes/keda/connector-worker-scaledobject.yaml` は `ingest` ロールだけを
+  増減させる。gRPC ingest は raw の stream を通らないので、consumer lag ではなく **CPU**（代わりに受理レートの
+  Prometheus トリガも書いてある）で増やす。レプリカを増やしても、すでに開いている stream は移らない。
+  増やしたレプリカに負荷が移るのは gateway が再接続したときだけなので、gateway 側に**接続の最大寿命**
+  （一定時間ごとの再接続）を設けることを推奨する。
 - **Hot KV の鮮度:** 最新値は `HOT_STORE_COALESCE_MS`（既定 100 ms）ぶん遅れうる。stale 判定（秒〜分）には影響しない。
 
 ## 既知の制約
