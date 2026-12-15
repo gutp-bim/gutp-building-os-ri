@@ -22,6 +22,9 @@ public sealed class EfPointControlRepository : IPointControlRepository
         return entry is null ? null : PointControlAuditSerializer.ToDomain(entry);
     }
 
+    public Task<PointControlAuditEntry?> GetAuditEntryAsync(Guid id, CancellationToken ct = default) =>
+        _context.PointControlAudits.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, ct);
+
     public async Task CreatePointControlInfoAsync(
         PointControlInfo info, ControlActor actor, CancellationToken ct = default)
     {

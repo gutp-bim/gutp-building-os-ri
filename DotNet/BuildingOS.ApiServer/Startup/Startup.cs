@@ -393,10 +393,12 @@ namespace BuildingOs.ApiServer
             var nats = new NATS.Client.Core.NatsConnection(
                 new NATS.Client.Core.NatsOpts { Url = _envModule.NatsUrl });
             services.AddSingleton<NATS.Client.Core.INatsConnection>(nats);
+            // #693: a WaitForResult called again (on any replica) is sent what the audit already decided.
+            services.AddSingleton<Services.IControlOutcomeLookup, Services.AuditControlOutcomeLookup>();
             services.AddSingleton<Services.IControlResultBus, Services.NatsControlResultBus>();
             // Control audit trail (#333): the writer owns the best-effort/time-bounded policy, and
             // the subscriber keeps result persistence on its own long-lived subscription — the
-            // per-command one above only lives while a caller waits, so it would miss late results.
+            // per-command one above lives only on the POST replica and only for its retention, so it would miss late results.
             services.AddSingleton<Services.IControlAuditWriter, Services.ControlAuditWriter>();
             services.AddHostedService<Services.ControlAuditResultSubscriber>();
             // #637: confirms each accepted control against its feedback point, and closes confirmations a stopped

@@ -95,6 +95,50 @@ public class PointControlAuditRoundTripTest(PostgresFixture postgres) : Integrat
     }
 
     /// <summary>
+    /// #693: a WaitForResult called again on a replica that did not serve the POST is seeded from the audit. The
+    /// lookup must read back what the writers recorded — the gateway's answer and its response, then the decided
+    /// confirmation — from real PostgreSQL.
+    /// </summary>
+    [Fact]
+    public async Task TheRecordedOutcome_IsReadBackForAWaiterCallingAgain()
+    {
+        var pointId = $"PT-audit-{Guid.NewGuid():N}";
+        await using var services = CreateServices();
+        await using var scope = services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<RelationalDbContext>().Database.MigrateAsync();
+
+        var auditWriter = AuditWriter(services);
+        var controller = BuildController(scope, auditWriter, pointId, out var publisher);
+        publisher.Setup(p => p.PublishAsync(It.IsAny<PointControlInfo>(), It.IsAny<CancellationToken>()))
+                 .ReturnsAsync(ControlDeliveryStatus.Delivered);
+        var accepted = Assert.IsType<AcceptedResult>(await controller.Control(
+            pointId, new PointController.PointControlRequest { Value = 3 }, CancellationToken.None));
+        var controlId = Assert.IsType<PointController.ControlAcceptedResponse>(accepted.Value).ControlId.ToString();
+
+        var lookup = new AuditControlOutcomeLookup(
+            services.GetRequiredService<IServiceScopeFactory>(), NullLogger<AuditControlOutcomeLookup>.Instance);
+
+        var pending = await lookup.FindAsync(controlId, CancellationToken.None);
+        Assert.NotNull(pending);
+        Assert.Null(pending.Result);
+
+        await auditWriter.RecordResultAsync(controlId, success: true, response: "written", CancellationToken.None);
+        await auditWriter.RecordFeedbackAsync(controlId, "pending", null, null, CancellationToken.None);
+        var confirming = await lookup.FindAsync(controlId, CancellationToken.None);
+        Assert.Equal(BuildingOs.ApiServer.Protos.ControlResult.Success, confirming!.Result!.Result);
+        Assert.Equal("written", confirming.Result.Response);
+        Assert.Null(confirming.Feedback);
+
+        await auditWriter.RecordFeedbackAsync(controlId, "matched", "3", DateTime.UtcNow, CancellationToken.None);
+        var decided = await lookup.FindAsync(controlId, CancellationToken.None);
+        Assert.Equal(BuildingOs.ApiServer.Protos.ControlResult.FeedbackMatched, decided!.Feedback!.Result);
+        Assert.Equal("3", decided.Feedback.FeedbackValue);
+
+        Assert.Null(await lookup.FindAsync(Guid.NewGuid().ToString(), CancellationToken.None));
+        Assert.Null(await lookup.FindAsync("not-a-control-id", CancellationToken.None));
+    }
+
+    /// <summary>
     /// #418 investigation: the point-id decode ahead of the repository. Both Control (write —
     /// PointControlInfo.PointId) and ControlAudit (read — ListAuditByPointAsync) apply the identical
     /// <c>Uri.UnescapeDataString(pointId)</c> to the route value before it reaches the repository, so

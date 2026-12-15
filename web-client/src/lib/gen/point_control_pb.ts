@@ -72,7 +72,9 @@ export const ControlResultEventSchema: GenMessage<ControlResultEvent> = /*@__PUR
 /**
  * WaitForResult first sends the gateway's answer (SUCCESS / FAILED). After a SUCCESS it then sends one
  * FEEDBACK_* event (#637) saying whether the value actually changed, and closes. A client that only reads the
- * first event keeps working; values are added, never renumbered.
+ * first event keeps working; values are added, never renumbered. The FEEDBACK_* event can come as late as the end
+ * of the confirmation window (bos:feedbackWindowSec, up to 300 s): a client that stops waiting sooner can call
+ * WaitForResult again (#693).
  *
  * @generated from enum pointcontrol.ControlResult
  */
@@ -132,6 +134,12 @@ export const ControlResultSchema: GenEnum<ControlResult> = /*@__PURE__*/
  */
 export const PointControlService: GenService<{
   /**
+   * Streams the outcome of one control (the control_id a POST /api/v1/points/{id}/control returned).
+   * It may be called again with the same control_id — after the client's own deadline, a dropped connection, or
+   * on another API replica — and then sends the same events from the start: what is already decided first, then
+   * what follows (#693). A replica that served the POST keeps the outcome for 6 minutes; after that, or on another
+   * replica, it is read back from the control audit (GET /api/v1/points/{id}/control-audit shows the same).
+   *
    * @generated from rpc pointcontrol.PointControlService.WaitForResult
    */
   waitForResult: {

@@ -324,7 +324,11 @@ backstop).
 > (`ControlExpectedValueResolver`). The outcome goes to `point_control_audit.feedback_*` and to
 > `building-os.control.feedback.{controlId}` (its own subject, so the audit subscriber never reads it as a gateway
 > outcome); `WaitForResult` sends it as a second event (`CONTROL_RESULT_FEEDBACK_*`, `feedback_value`) after SUCCESS,
-> so a client reading only the first event is unaffected. A FAILED control is not confirmed. The actual value is
+> so a client reading only the first event is unaffected. **`WaitForResult` can be called again (#693):** leaving the
+> stream (the client's deadline, a dropped connection) no longer discards anything — `NatsControlResultBus` keeps each
+> control's outcome as a log that every call replays (a prepared one for its 6-minute retention), and a call on a replica
+> that did not serve the POST, or after the log expired, is seeded from `point_control_audit` (`IControlOutcomeLookup`)
+> and then follows the subjects. A FAILED control is not confirmed. The actual value is
 > recorded and sent **only when the point confirms itself** — a separate feedback point's value is another point's
 > telemetry, and reading this control's history (a read of the controlled point) does not imply reading that point,
 > so only the outcome is kept. Correlation reads every value the hot store keeps (`LatestValueFeed.SubscribeEveryValue`),
