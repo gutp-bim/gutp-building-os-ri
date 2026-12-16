@@ -1,4 +1,5 @@
 ﻿using TinyCsvParser;
+using TinyCsvParser.Models;
 using System.Reflection;
 
 namespace BuildingOS.Shared.Module;
@@ -80,14 +81,11 @@ public class BacnetPointResolver
         return ParseCsvContent(csvContent);
     }
 
-    private BacnetPointInfo[] ParseCsvContent(string csvContent)
+    internal static BacnetPointInfo[] ParseCsvContent(string csvContent)
     {
-        var options = new CsvParserOptions(skipHeader: true, fieldsSeparator: ',');
-        var mapper = new BacnetPointInfoMapping();
-        var csvParser = new CsvParser<BacnetPointInfo>(options, mapper);
-
-        return csvParser
-            .ReadFromString(new CsvReaderOptions(["\n"]), csvContent)
+        return CreateParser()
+            .ReadFromString(csvContent)
+            .Where(x => x.IsSuccess)
             .Select(x => x.Result)
             .ToArray();
     }
@@ -128,15 +126,17 @@ public class BacnetPointResolver
 
     private async Task<BacnetPointInfo[]> ReadPointIdInfosFromCsvAsync(string filePath)
     {
-        // CsvParserとマッピングを作成
-        var options = new CsvParserOptions(skipHeader: true, fieldsSeparator: ',');
-        var mapper = new BacnetPointInfoMapping();
-        var csvParser = new CsvParser<BacnetPointInfo>(options, mapper);
-
         // CSVファイルを読み込んで解析
-        return csvParser
-            .ReadFromFile(filePath, System.Text.Encoding.UTF8)
+        return CreateParser()
+            .ReadFromFile(filePath)
+            .Where(x => x.IsSuccess)
             .Select(x => x.Result)
             .ToArray();
     }
+
+    // カンマ区切り・先頭行はヘッダー・UTF-8。TinyCsvParser 3 は変換できない行で Result を読むと例外になるため、
+    // 呼び出し側は IsSuccess の行だけを使う。
+    private static CsvParser<BacnetPointInfo> CreateParser() =>
+        new(new CsvOptions(Delimiter: ',', QuoteChar: '"', EscapeChar: '"', Encoding: System.Text.Encoding.UTF8, SkipHeader: true),
+            new BacnetPointInfoMapping());
 }
