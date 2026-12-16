@@ -1,8 +1,8 @@
 # KEDA autoscaling for the ConnectorWorker **ingest** role (#400, #631).
 #
 # Scope: only `WORKER_ROLE=ingest` scales out. `all` and `lake` run single-replica — a second replica gains
-# nothing and only re-does the same lake work (#447) — and `control` is sized by hand. The Deployment below is
-# that ingest role; run `lake` (and `control`) as their own single-replica Deployments next to it
+# nothing and only re-does the same lake work (#447) — and `control` is sized by hand. The Deployment first in this
+# file is that ingest role; run `lake` (and `control`) as their own single-replica Deployments next to it
 # (docker-compose.roles.yaml is the worked split).
 #
 # Two kinds of load reach an ingest replica, and they need different signals:
@@ -19,6 +19,54 @@
 # 2. The raw.* normalizers (MQTT / Hono / per-protocol connectors) read BUILDING_OS_RAW through durable consumers;
 #    their lag is the signal. Stream and consumer names must match the implementation — NatsStreamTopology and
 #    RawConnectorDurables — which ScaledObjectManifestTest checks.
+#
+# The Deployment comes before the ScaledObject: KEDA's admission webhook rejects a ScaledObject whose target does
+# not exist yet, so the other order fails the first `kubectl apply -f`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connector-worker-ingest
+  namespace: building-os
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: connector-worker-ingest
+  template:
+    metadata:
+      labels:
+        app: connector-worker-ingest
+    spec:
+      containers:
+        - name: connector-worker
+          image: buildingos/connector-worker:latest
+          env:
+            # Capability role (#400): only `ingest` is scaled by the ScaledObject below. Never point it at an
+            # `all` or `lake` worker.
+            - name: WORKER_ROLE
+              value: "ingest"
+            - name: NATS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: building-os-secrets
+                  key: nats-url
+            # gRPC GatewayIngress listener (unset → no listener, and the cpu trigger has nothing to scale on).
+            - name: GRPC_INGRESS_PORT
+              value: "5051"
+            # Required by the gRPC ingress (point_id → building/device metadata). Point at your OxiGraph service.
+            - name: OXIGRAPH_ENDPOINT
+              value: "http://oxigraph.building-os.svc.cluster.local:7878"
+          ports:
+            - name: grpc-ingress
+              containerPort: 5051
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+---
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -80,62 +128,20 @@ spec:
         stream: "BUILDING_OS_RAW"
         consumer: "connectorworker-behavior"
         lagThreshold: "50"
-    - type: nats-jetstream
-      metadata:
-        natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
-        account: "$G"
-        stream: "BUILDING_OS_RAW"
-        consumer: "connectorworker-mqtt"
-        lagThreshold: "50"
-    - type: nats-jetstream
-      metadata:
-        natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
-        account: "$G"
-        stream: "BUILDING_OS_RAW"
-        consumer: "connectorworker-hono"
-        lagThreshold: "50"
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: connector-worker-ingest
-  namespace: building-os
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: connector-worker-ingest
-  template:
-    metadata:
-      labels:
-        app: connector-worker-ingest
-    spec:
-      containers:
-        - name: connector-worker
-          image: buildingos/connector-worker:latest
-          env:
-            # Capability role (#400): only `ingest` is scaled by the ScaledObject above. Never point it at an
-            # `all` or `lake` worker.
-            - name: WORKER_ROLE
-              value: "ingest"
-            - name: NATS_URL
-              valueFrom:
-                secretKeyRef:
-                  name: building-os-secrets
-                  key: nats-url
-            # gRPC GatewayIngress listener (unset → no listener, and the cpu trigger has nothing to scale on).
-            - name: GRPC_INGRESS_PORT
-              value: "5051"
-            # Required by the gRPC ingress (point_id → building/device metadata). Point at your OxiGraph service.
-            - name: OXIGRAPH_ENDPOINT
-              value: "http://oxigraph.building-os.svc.cluster.local:7878"
-          ports:
-            - name: grpc-ingress
-              containerPort: 5051
-          resources:
-            requests:
-              memory: "128Mi"
-              cpu: "100m"
-            limits:
-              memory: "512Mi"
-              cpu: "500m"
+    # Optional normalizers — their durables exist only when the ingress is configured (MQTT_HOST / HONO_AMQP_HOST).
+    # Uncomment a trigger only together with its ingress: a trigger on a consumer that does not exist errors on every
+    # poll (ScaledObject Ready=False), and while any external metric fails the HPA never scales in.
+    # - type: nats-jetstream
+    #   metadata:
+    #     natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
+    #     account: "$G"
+    #     stream: "BUILDING_OS_RAW"
+    #     consumer: "connectorworker-mqtt"
+    #     lagThreshold: "50"
+    # - type: nats-jetstream
+    #   metadata:
+    #     natsServerMonitoringEndpoint: "nats-monitor.building-os.svc.cluster.local:8222"
+    #     account: "$G"
+    #     stream: "BUILDING_OS_RAW"
+    #     consumer: "connectorworker-hono"
+    #     lagThreshold: "50"
