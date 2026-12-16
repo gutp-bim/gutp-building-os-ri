@@ -17,6 +17,7 @@ public class PointControlGrpcServiceTest
         public Task<ChannelReader<ControlResultEvent>> SubscribeAsync(string controlId, CancellationToken cancellationToken) =>
             Task.FromResult(channel.Reader);
         public bool Publish(string controlId, ControlResultEvent evt) => channel.Writer.TryWrite(evt);
+        public Task LeaveAsync(string controlId, ChannelReader<ControlResultEvent> reader) => Task.CompletedTask;
         public Task UnsubscribeAsync(string controlId) => Task.CompletedTask;
     }
 

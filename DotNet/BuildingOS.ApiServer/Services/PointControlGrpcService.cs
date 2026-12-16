@@ -97,7 +97,9 @@ public class PointControlGrpcService : PointControlService.PointControlServiceBa
         }
         finally
         {
-            await _eventBus.UnsubscribeAsync(controlId).ConfigureAwait(false);
+            // #693: leaving does not discard the outcome — the client may call again (its own deadline, a dropped
+            // connection) and is then sent the same events from the start.
+            await _eventBus.LeaveAsync(controlId, reader).ConfigureAwait(false);
         }
     }
 }

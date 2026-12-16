@@ -32,5 +32,12 @@ public interface IPointControlRepository
     /// </summary>
     Task<int> CloseInterruptedFeedbackAsync(DateTime createdBefore, DateTime now, CancellationToken ct = default)
         => Task.FromResult(0);
+
+    /// <summary>
+    /// #693: the audit row of control <paramref name="id"/> (result and confirmation as recorded so far), or null.
+    /// Read-only — lets a <c>WaitForResult</c> called again, on any replica, replay what was already decided.
+    /// </summary>
+    Task<PointControlAuditEntry?> GetAuditEntryAsync(Guid id, CancellationToken ct = default)
+        => Task.FromResult<PointControlAuditEntry?>(null);
 }
 
