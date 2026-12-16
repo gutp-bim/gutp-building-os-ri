@@ -78,6 +78,12 @@ public static class PointControlAuditSerializer
         return "pending";
     }
 
+    /// <summary>
+    /// #693: the gateway's response as it was reported (the <c>response</c> field <see cref="ApplyResult"/> stored),
+    /// or null when there is no result yet or the stored JSON is malformed. Pure.
+    /// </summary>
+    public static string? ReadResponse(string? resultJson) => ExtractProperty(resultJson, "response");
+
     private static string? ExtractProperty(string? json, string key)
     {
         if (json is null) return null;

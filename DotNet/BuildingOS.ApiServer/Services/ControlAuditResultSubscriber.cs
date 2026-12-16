@@ -8,12 +8,12 @@ namespace BuildingOs.ApiServer.Services;
 /// Persists every control outcome to the audit trail (#333).
 ///
 /// This deliberately does <b>not</b> reuse <see cref="NatsControlResultBus"/>'s per-command
-/// subscription: that one exists only while a caller is waiting, and
-/// <c>PointControlGrpcService.WaitForResult</c> tears it down in its <c>finally</c> — on timeout
-/// (<c>CONTROL_RESULT_TIMEOUT_SEC</c>, 10s by default) or when the browser navigates away. A gateway
-/// that answers a second later would then leave the audit row "pending" forever, which is the same
-/// hole the gateway-offline path was written to avoid. Keeping the audit on its own long-lived
-/// subscription also keeps a slow database off the gRPC stream's teardown path.
+/// subscription: that one exists only on the replica that served the POST, and only for its retention
+/// period (or until the POST fails and discards it). A gateway that answers later — or a replica that
+/// restarts in between — would then leave the audit row "pending" forever, which is the same hole the
+/// gateway-offline path was written to avoid. Keeping the audit on its own long-lived, queue-grouped
+/// subscription also keeps a slow database off the result bus. Since #693 the bus also <i>reads</i> this
+/// row back (<see cref="IControlOutcomeLookup"/>) for a <c>WaitForResult</c> called again elsewhere.
 ///
 /// Core NATS (not JetStream), matching the publishers: an outcome that arrives while the API server
 /// is down is not replayed. The row stays "pending" — visibly incomplete rather than silently wrong.

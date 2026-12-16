@@ -38,6 +38,14 @@
   [onboarding-e2e-gateway.md](onboarding-e2e-gateway.md)の「Step D — nexus-gateway を Building OS に
   つなぐ」節。
 
+- [ ] **3-1. 値は毎回 `TelemetryFrame` の `value` の oneof に入れて送る（#663）**
+  0.0 や `false`、空文字も含めて、`value_num` / `value_str` / `value_bool` のどれかを必ず設定します。
+  oneof が空の frame は欠測とみなされ、`result=no_value` として捨てられます（`accepted` に数えません）。
+  以前は数値 0.0 として保存していたため、欠測と本当の 0 を区別できませんでした。値が取れなかった読み取りは、
+  0 や前回値で埋めずに送らないでください。データ健全性（stale / missing）が欠測として扱います。
+  oneof 以前（#152 より前）の数値専用の gateway は 0.0 を wire に載せられないため、ConnectorWorker に
+  `GRPC_INGRESS_MISSING_VALUE_POLICY=zero` を設定して、従来どおり 0.0 として受けてください。
+
 - [ ] **4. ゲートウェイ側で Point List 同期を配線する**
   `GET /gateways/{gatewayId}/pointlist` を `If-None-Match` 付きでポーリングします(twin が
   正本、content-hash ETag、`?since={etag}` で差分取得も可)。twin 更新時は
@@ -74,10 +82,16 @@
   **最大 N 件**（既定 128。#625 以前は最大 1 件）残りうる。**未 ack 分はそのまま再送してよい。**
   gRPC ingress の `id` は `{pointId}.{frame の timestamp（unix µs）}` で読み取り自体を表す（#625 で受信時刻
   ベースから変更）ため、再送された frame は元の frame と同じ `id` になり、Lake の `id` 重複排除
-  （writer の flush 内・compaction の時間パーティション内・読み取り時）で 1 行に潰れる。前提は
+  （writer の flush 内・compaction の時間パーティション内・読み取り時。読み取り時は timescale mode の cold tier
+  も含む、#657）で 1 行に潰れる。前提は
   **再送時に元の `timestamp` を変えないこと**。送り直す時点の時刻を付け直すと別の読み取りとして残る。
   逆に、同じ point に同じ `timestamp` で別の値を送ると 1 件（後勝ち）として扱われる。
   N を大きくしても得られるのはレイテンシ×帯域の積ぶんだけで、既定 128 で十分飽和する。
+- **オートスケール（KEDA、#631）:** `kubernetes/keda/connector-worker-scaledobject.yaml` は `ingest` ロールだけを
+  増減させる。gRPC ingest は raw の stream を通らないので、consumer lag ではなく **CPU**（代わりに受理レートの
+  Prometheus トリガも書いてある）で増やす。レプリカを増やしても、すでに開いている stream は移らない。
+  増やしたレプリカに負荷が移るのは gateway が再接続したときだけなので、gateway 側に**接続の最大寿命**
+  （一定時間ごとの再接続）を設けることを推奨する。
 - **Hot KV の鮮度:** 最新値は `HOT_STORE_COALESCE_MS`（既定 100 ms）ぶん遅れうる。stale 判定（秒〜分）には影響しない。
 
 ## 既知の制約

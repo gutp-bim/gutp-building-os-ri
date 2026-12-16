@@ -221,6 +221,9 @@ public static class ConnectorWorkerServiceCollectionExtensions
         // Publish window (#625 slice B): in-flight publish-acks per stream (1 = serial, pre-#625).
         builder.Services.AddSingleton(IngressPublishOptions.Parse(
             builder.Configuration["GRPC_INGRESS_PUBLISH_WINDOW"]));
+        // Missing value (#663): skip a frame with no value (default) or publish it as 0.0 (legacy gateways).
+        builder.Services.AddSingleton(IngressMissingValueOptions.Parse(
+            builder.Configuration[IngressMissingValueOptions.EnvironmentVariable]));
         // Unsigned run context (opt-in): load the operator-placed file at startup so a bad scope or
         // schema fails fast. When unset, run claims are rejected (fail closed) by GatewayIngressService.
         var runContextTrust = builder.Configuration["GRPC_INGRESS_RUN_CONTEXT_TRUST_FILE"]?.Trim();
@@ -320,31 +323,31 @@ public static class ConnectorWorkerServiceCollectionExtensions
     private static void AddCoreConnectors(IHostApplicationBuilder builder)
     {
         builder.Services.AddHostedService(sp => new HvacConnectorWorker(
-            Sub("building-os.raw.hvac", "connectorworker-hvac", sp),
+            Sub("building-os.raw.hvac", RawConnectorDurables.Hvac, sp),
             sp.GetRequiredService<INatsPublisher>(),
             sp.GetRequiredService<IPointIdFactory>(),
             sp.GetRequiredService<ILogger<HvacConnectorWorker>>()));
 
         builder.Services.AddHostedService(sp => new EnvironmentalConnectorWorker(
-            Sub("building-os.raw.environmental", "connectorworker-environmental", sp),
+            Sub("building-os.raw.environmental", RawConnectorDurables.Environmental, sp),
             sp.GetRequiredService<INatsPublisher>(),
             sp.GetRequiredService<IPointIdFactory>(),
             sp.GetRequiredService<ILogger<EnvironmentalConnectorWorker>>()));
 
         builder.Services.AddHostedService(sp => new ElectricConnectorWorker(
-            Sub("building-os.raw.electric", "connectorworker-electric", sp),
+            Sub("building-os.raw.electric", RawConnectorDurables.Electric, sp),
             sp.GetRequiredService<INatsPublisher>(),
             sp.GetRequiredService<IPointIdFactory>(),
             sp.GetRequiredService<ILogger<ElectricConnectorWorker>>()));
 
         builder.Services.AddHostedService(sp => new BacnetConnectorWorker(
-            Sub("building-os.raw.bacnet", "connectorworker-bacnet", sp),
+            Sub("building-os.raw.bacnet", RawConnectorDurables.Bacnet, sp),
             sp.GetRequiredService<INatsPublisher>(),
             sp.GetRequiredService<BacnetPointResolver>(),
             sp.GetRequiredService<ILogger<BacnetConnectorWorker>>()));
 
         builder.Services.AddHostedService(sp => new BehaviorConnectorWorker(
-            Sub("building-os.raw.behavior", "connectorworker-behavior", sp),
+            Sub("building-os.raw.behavior", RawConnectorDurables.Behavior, sp),
             sp.GetRequiredService<INatsPublisher>(),
             sp.GetRequiredService<ILogger<BehaviorConnectorWorker>>()));
     }
@@ -371,7 +374,7 @@ public static class ConnectorWorkerServiceCollectionExtensions
             sp.GetRequiredService<ILogger<MqttIngressWorker>>()));
 
         builder.Services.AddHostedService(sp => new MqttConnectorWorker(
-            Sub("building-os.raw.mqtt", "connectorworker-mqtt", sp),
+            Sub("building-os.raw.mqtt", RawConnectorDurables.Mqtt, sp),
             sp.GetRequiredService<INatsPublisher>(),
             sp.GetRequiredService<IPointIdFactory>(),
             sp.GetRequiredService<ILogger<MqttConnectorWorker>>()));
@@ -403,7 +406,7 @@ public static class ConnectorWorkerServiceCollectionExtensions
             sp.GetRequiredService<ILogger<AmqpIngressWorker>>()));
 
         builder.Services.AddHostedService(sp => new HonoConnectorWorker(
-            Sub("building-os.raw.hono", "connectorworker-hono", sp),
+            Sub("building-os.raw.hono", RawConnectorDurables.Hono, sp),
             sp.GetRequiredService<INatsPublisher>(),
             sp.GetRequiredService<IPointIdFactory>(),
             sp.GetRequiredService<ILogger<HonoConnectorWorker>>()));

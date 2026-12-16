@@ -32,6 +32,7 @@ public class GatewaysController : ControllerBase
     private readonly IAdminAuditRecorder _audit;
     private readonly ITelemetryQueryRouter _telemetry;
     private readonly IGatewayConnectionStatusStore _connectionStatus;
+    private readonly IPointLastSeenIndex _lastSeen;
     private readonly ILogger<GatewaysController> _logger;
 
     public GatewaysController(
@@ -41,6 +42,7 @@ public class GatewaysController : ControllerBase
         IAdminAuditRecorder audit,
         ITelemetryQueryRouter telemetry,
         IGatewayConnectionStatusStore connectionStatus,
+        IPointLastSeenIndex lastSeen,
         ILogger<GatewaysController> logger)
     {
         _twin = twin;
@@ -49,12 +51,13 @@ public class GatewaysController : ControllerBase
         _audit = audit;
         _telemetry = telemetry;
         _connectionStatus = connectionStatus;
+        _lastSeen = lastSeen;
         _logger = logger;
     }
 
     /// <summary>
-    /// Upper bound on how many of a gateway's points are sampled for the last-seen timestamp, to bound
-    /// the per-gateway fan-out on the (admin-only, low-frequency) list call. #181 Phase 2.
+    /// Upper bound on how many of a gateway's points the <b>warming</b> fallback of the last-seen timestamp
+    /// queries one by one (#181 Phase 2, #684). The in-memory index path reads every point.
     /// </summary>
     private const int MaxLastSeenSamplePoints = 500;
 
@@ -167,13 +170,21 @@ public class GatewaysController : ControllerBase
 
     /// <summary>
     /// The most recent telemetry timestamp across a gateway's points — a **derived** last-seen signal
-    /// (#181 Phase 2, option ①), not a live egress connection state. It reuses the same latest-value
-    /// read path as <c>batch-latest</c> (Hot KV / Parquet lake, no EF context), so the per-point
-    /// fan-out stays concurrent. Returns the max sample <c>Datetime</c> as an ISO-8601 string, or
-    /// <c>null</c> when the gateway has no points or none have reported. The point set is capped at
-    /// <see cref="MaxLastSeenSamplePoints"/> to bound the fan-out.
-    /// True connected/disconnected requires cross-replica egress state (a NATS-KV heartbeat) and is a
-    /// follow-up (option ②).
+    /// (#181 Phase 2, option ①), not a live egress connection state (that is <c>Connected</c>, #230).
+    /// Returns the max timestamp as an ISO-8601 string, or <c>null</c> when the gateway has no points or
+    /// none has reported.
+    ///
+    /// <para>#684: read from the last-seen index (<see cref="IPointLastSeenIndex"/>, the in-memory
+    /// projection of the <c>telemetry-latest</c> KV that data health uses), not from a latest query per
+    /// point. A latest query that misses the Hot KV — a point that has never reported, e.g. a release
+    /// point — falls back to scanning the Parquet lake's lookback window, so the view's latency grew with
+    /// the lake and with the number of silent points. The index answers every point from memory.</para>
+    ///
+    /// <para>Once the index has replayed the bucket (<c>Ready</c>, or <c>Degraded</c> — a lost watch
+    /// keeps the values it has), a point absent from it has never reported (the KV keeps a point's
+    /// latest value with no TTL), so the index alone is the answer. Only while it is still
+    /// <c>Warming</c> (shortly after start) can an absence mean "not read yet": those points are then
+    /// asked through the latest query as before, capped at <see cref="MaxLastSeenSamplePoints"/>.</para>
     /// </summary>
     private async Task<string?> LastTelemetryAtAsync(GatewayPointEntry[] entries, CancellationToken ct)
     {
@@ -181,28 +192,39 @@ public class GatewaysController : ControllerBase
             .Select(e => e.PointId)
             .Where(pid => !string.IsNullOrEmpty(pid))
             .Distinct(StringComparer.Ordinal)
-            .Take(MaxLastSeenSamplePoints)
             .ToArray();
         if (pointIds.Length == 0) return null;
 
-        var timestamps = await Task.WhenAll(pointIds.Select(async pointId =>
-        {
-            var result = await _telemetry
-                .QueryAsync(new TelemetryQueryRequest(pointId, null, null, TelemetryGranularity.Raw, true), ct)
-                .ConfigureAwait(false);
-            var datetime = result.LastOrDefault()?.Datetime;
-            return DateTimeOffset.TryParse(datetime, CultureInfo.InvariantCulture,
-                DateTimeStyles.RoundtripKind, out var dto)
-                ? dto
-                : (DateTimeOffset?)null;
-        })).ConfigureAwait(false);
-
         DateTimeOffset? max = null;
-        foreach (var ts in timestamps)
+        var unresolved = new List<string>();
+        foreach (var pointId in pointIds)
+        {
+            if (_lastSeen.TryGet(pointId, out var entry)) Max(entry.LastSeen);
+            else unresolved.Add(pointId);
+        }
+
+        if (_lastSeen.State == PointLastSeenIndexState.Warming && unresolved.Count > 0)
+        {
+            var timestamps = await Task.WhenAll(unresolved.Take(MaxLastSeenSamplePoints).Select(async pointId =>
+            {
+                var result = await _telemetry
+                    .QueryAsync(new TelemetryQueryRequest(pointId, null, null, TelemetryGranularity.Raw, true), ct)
+                    .ConfigureAwait(false);
+                var datetime = result.LastOrDefault()?.Datetime;
+                return DateTimeOffset.TryParse(datetime, CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind, out var dto)
+                    ? dto
+                    : (DateTimeOffset?)null;
+            })).ConfigureAwait(false);
+            foreach (var ts in timestamps) Max(ts);
+        }
+
+        return max?.ToString("o", CultureInfo.InvariantCulture);
+
+        void Max(DateTimeOffset? ts)
         {
             if (ts is { } value && (max is null || value > max)) max = value;
         }
-        return max?.ToString("o", CultureInfo.InvariantCulture);
     }
 
     private Task AuditAsync(
