@@ -87,7 +87,7 @@ public class HealthEventsControllerTest
     }
 
     private static HealthEventQuery Captured(Harness h) =>
-        (HealthEventQuery)h.Store.Invocations.Last(i => i.Method.Name == nameof(IHealthEventStore.QueryAsync)).Arguments[0];
+        (HealthEventQuery)h.Store.Invocations.Last(i => i.Method.Name == nameof(IHealthEventStore.QueryAsync)).Arguments[0]!;
 
     // ── list ─────────────────────────────────────────────────────────────────
 

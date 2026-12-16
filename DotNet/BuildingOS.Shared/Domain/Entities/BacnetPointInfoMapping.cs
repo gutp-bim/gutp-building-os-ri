@@ -1,5 +1,5 @@
 ﻿using BuildingOS.Shared.Module;
-using TinyCsvParser.Mapping;
+using TinyCsvParser;
 
 namespace BuildingOS.Shared;
 
