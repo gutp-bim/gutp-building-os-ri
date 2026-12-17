@@ -170,6 +170,31 @@ rc.3 のオブジェクトストアは RustFS で、**ディスク上の形式�
 
 ---
 
+## 3.6 Docker Compose: RustFS 1.0.0 → 1.0.7（#492）
+
+`building-os.minio` のイメージを `rustfs/rustfs:1.0.0` から `1.0.7` に上げます。既存の `rustfs_data` ボリュームは
+そのまま使えます。
+
+1. **バックアップ**を取ります。オブジェクトストアを止めてボリュームを丸ごと固めるのが確実です:
+   ```bash
+   docker compose -f docker-compose.oss.yaml stop building-os.connector-worker building-os.minio
+   docker run --rm -v <project>_rustfs_data:/data:ro -v "$PWD":/backup alpine:3.20 \
+     sh -c 'cd /data && tar czf /backup/rustfs_data-1.0.0.tgz .'
+   ```
+2. 新しい compose で `docker compose -f docker-compose.oss.yaml up -d` します。
+3. `mc ls --recursive --summarize bos-oss/cold` のオブジェクト数と、`GET /api/v1/telemetries/query` で更新前の期間が
+   読めることを確かめます。
+4. 保持期間を使う場合は、ここで `LAKE_RETENTION_DAYS` を設定します（[oss-lake-retention-runbook.md](oss-lake-retention-runbook.md)）。
+
+**ドリル結果（2026-12-17、単一ノード）**: 1.0.0 で書いたレイク（19 オブジェクト）を 1.0.7 で開くと、全オブジェクトの
+SHA-256 が一致した。1.0.7 で `LAKE_RETENTION_DAYS=365` を設定し、nexus-gateway から取り込んだところ、書き込み・
+compaction（1.0.0 で書いた 12 parts の統合を含む）・前日と当日のクエリが通った。
+
+**ロールバック**: 同じボリュームを 1.0.0 で開き直せること（1.0.7 で書いたオブジェクトも含めて SHA-256 一致）を
+確認済み。ただし 1.0.0 はルールのあるバケットで不正な `x-amz-expiration` を返すため、**先に
+`LAKE_RETENTION_DAYS=0` にして ConnectorWorker を再起動し、ルールを外してから**イメージを戻してください。
+開けない場合は、手順 1 のバックアップを空のボリュームに展開して戻します（展開して読めることも確認済み）。
+
 ## 4. ロールバック
 
 - **REST API の版（ADR-0008）**: ロールバックは**デプロイと逆順**。web-client を先に戻し、その後で
