@@ -69,7 +69,7 @@ docker run -d --name "${TEMP_CONTAINER}" --network "${NETWORK}" \
   -e RUSTFS_ACCESS_KEY="${ACCESS_KEY}" \
   -e RUSTFS_SECRET_KEY="${SECRET_KEY}" \
   -v "${NEW_VOLUME}:/data" \
-  rustfs/rustfs:1.0.0 >/dev/null
+  rustfs/rustfs:1.0.7 >/dev/null
 
 echo "==> Waiting for the temporary RustFS instance to become healthy..."
 for _ in $(seq 1 30); do
