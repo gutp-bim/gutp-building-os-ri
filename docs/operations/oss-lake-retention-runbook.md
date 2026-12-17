@@ -1,26 +1,43 @@
 # Parquet レイクの保持運用（RustFS / #492）
 
 `LAKE_RETENTION_DAYS` の既定は **`0`（無期限）** です。Parquet レイク（MinIO 互換ストア上のバケット
-`cold`）は自動では失効せず、**ディスク使用量は取り込みに比例して増え続けます**。この Runbook は、
-自動失効の代わりに容量を運用で管理する手順です。
+`cold`）は、設定しない限り自動では失効せず、**ディスク使用量は取り込みに比例して増え続けます**。
+保持期間は運用者が決めて設定してください。方法は次の 2 つです。
 
-## なぜ ILM を使わないのか
+- **自動失効（推奨）**: `LAKE_RETENTION_DAYS=N` を設定し、ストアの lifecycle（ILM）で N 日より古い
+  オブジェクトを消す（下記「保持期間を設定する」）。
+- **手動削除**: 既定の `0` のまま容量を監視し、古いデータを手で消す（下記「容量の監視」「古いデータの手動削除」）。
 
-OSS スタックの `building-os.minio` は RustFS 1.0.0 です。RustFS 1.0.0 は、バケットに S3 lifecycle
-（ILM）ルールが 1 つでもあると、`x-amz-expiration` ヘッダを AWS SDK が解釈できない形式（RFC 3339）で返し、
-`PutObject` / `GetObject` / `HeadObject` がクライアント側で例外になります（`ListObjectsV2` /
-`DeleteObject` は影響なし）。`LakeRetentionHostedService` は `LAKE_RETENTION_DAYS > 0` のとき起動時に
-ILM ルールを適用するため、**ConnectorWorker 起動直後からレイクの読み書きが恒久的に失敗します**。
+## 保持期間を設定する
 
-- 回避策: `LAKE_RETENTION_DAYS=0`（compose の既定）。ILM は一切発行されません。取り込み・compaction・
-  クエリへの影響はありません。
-- 恒久対応: upstream 修正（rustfs/rustfs#8057）を含む**安定版**のリリース待ち。追跡は
-  [#492](https://github.com/gutp-bim/gutp-building-os-ri/issues/492) /
-  [#489](https://github.com/gutp-bim/gutp-building-os-ri/issues/489)。
+**前提**: RustFS **1.0.1 以降**（OSS の compose は `rustfs/rustfs:1.0.7` に固定）。RustFS 1.0.0 は
+lifecycle ルールのあるバケットで `x-amz-expiration` ヘッダを不正な形式（RFC 3339）で返し、AWS SDK の版に
+よっては `PutObject` / `GetObject` / `HeadObject` が例外になりました（#492、upstream 修正は rustfs/rustfs#8057）。
+1.0.0 のままなら `0` を保ってください。本番 IaC の MinIO（`opentofu/modules/minio`）は RustFS ではないため
+この前提の対象外です。
 
-> **`LAKE_RETENTION_DAYS` を 1 以上にしないでください**（RustFS を使う限り）。一度 ILM ルールが
-> 付いたバケットは、ルールを削除するまで読み書きできません（下記「誤って設定した場合」）。
-> 本番 IaC の MinIO（`opentofu/modules/minio`）は RustFS ではないため対象外です。
+1. **先にバックアップ**を取ります（[oss-backup-restore-runbook.md](oss-backup-restore-runbook.md)）。
+   ルールを付けた時点で、**N 日より古いオブジェクトはすぐに削除の対象になります（取り消し不可）**。
+   どのくらい消えるかは `mc rm --recursive --force --older-than <N>d --dry-run bos-oss/cold` で事前に確認できます。
+2. ConnectorWorker（`lake` ロール、または `all`）の環境に設定します。例: `.env` に `LAKE_RETENTION_DAYS=365`。
+   ロールを分けている場合（`docker-compose.roles.yaml`）は `lake` に設定します。
+3. ConnectorWorker を再起動します。`LakeRetentionHostedService` が起動時に、固定の rule id
+   `building-os-lake-retention` でバケット全体のルールを置き換えます（ログ:
+   `Applied lake retention ILM: objects in 'cold' expire after 365d`）。
+4. 確認します。
+   ```bash
+   mc ilm rule ls bos-oss/cold
+   # 個々のオブジェクトの失効予定（expiry-date は HTTP-date、翌日 0:00 UTC に切り上げ）
+   aws s3api head-object --endpoint-url http://localhost:9000 --bucket cold --key <key> --query Expiration
+   ```
+
+- **削除は RustFS のバックグラウンドのスキャナーが行います**。失効予定を過ぎてから実際に消えるまで、
+  スキャンの周期ぶん遅れることがあります。
+- `LAKE_RETENTION_DAYS` を `0`（または未設定）に戻して再起動すると、ルールは削除され、以後は失効しません
+  （すでに消えたオブジェクトは戻りません）。
+- 複数のレプリカで同じ値を設定するのは安全です（同じルールに収束します）。異なる値を設定しないでください。
+- RustFS のテスト用の設定 `RUSTFS_ILM_DEBUG_DAY_SECS`（1 日の長さを短縮する）は、**本番では絶対に設定しない**
+  でください。統合テスト（`RustFsLifecycleExpiryTest`）が実削除の確認にだけ使います。
 
 ## 容量の監視
 
@@ -58,19 +75,13 @@ mc rm --recursive --force --older-than 365d bos-oss/cold
 > （mc 依存ツールが RustFS で別の不具合を起こす例: #491）。`mc` が使えない場合は、AWS CLI の
 > `aws s3 rm --recursive --endpoint-url …` とパーティションのプレフィックス指定で同等のことができます。
 
-## 誤って `LAKE_RETENTION_DAYS` を設定した場合
+## RustFS 1.0.0 で `LAKE_RETENTION_DAYS` を設定してしまった場合
 
-1. ConnectorWorker を止め、`LAKE_RETENTION_DAYS=0`（または未設定）に戻します。
-2. バケットの lifecycle ルールを削除します（`LakeRetentionHostedService` の rule id は固定）:
+1. ConnectorWorker を止め、`LAKE_RETENTION_DAYS=0`（または未設定）に戻すか、RustFS を 1.0.1 以降に上げます。
+2. 1.0.0 のまま戻す場合は、バケットの lifecycle ルールを削除します（`LakeRetentionHostedService` の rule id は固定）:
    ```bash
    mc ilm rule ls bos-oss/cold
    mc ilm rule rm --all --force bos-oss/cold
    ```
 3. ConnectorWorker を再起動し、`mc ls bos-oss/cold` と `GET /api/v1/telemetries/query` で読み書きが
    戻ったことを確認します。
-
-## RustFS の安定版が出たら
-
-修正入りの安定版が pull できることを確認 → ステージングで `LAKE_RETENTION_DAYS=365` を設定し、
-Put / Get / Head と compaction が通ることを確認 → compose の既定を戻し、この Runbook を更新します
-（#492 の TODO）。

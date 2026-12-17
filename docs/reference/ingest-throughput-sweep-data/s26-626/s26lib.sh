@@ -16,7 +16,7 @@ NATS_CONF=${NATS_CONF:-}
 infra_up() {
   docker rm -f s26-rustfs s26-oxigraph >/dev/null 2>&1
   docker run -d --name s26-rustfs --cpuset-cpus 2-3 -p 9010:9000 -e RUSTFS_VOLUMES=/data -e RUSTFS_ADDRESS=0.0.0.0:9000 \
-    -e RUSTFS_ACCESS_KEY=buildingos -e RUSTFS_SECRET_KEY=buildingos123 rustfs/rustfs:1.0.0 >/dev/null
+    -e RUSTFS_ACCESS_KEY=buildingos -e RUSTFS_SECRET_KEY=buildingos123 rustfs/rustfs:1.0.7 >/dev/null
   docker run -d --name s26-oxigraph --cpuset-cpus 2-3 -p 7878:7878 ghcr.io/oxigraph/oxigraph:0.5.0 serve --location /data --bind 0.0.0.0:7878 >/dev/null
   for i in $(seq 1 30); do curl -sf -m 2 http://localhost:9010/health >/dev/null && curl -s -m 2 -o /dev/null 'http://localhost:7878/query?query=ASK%7B%7D' && break; sleep 1; done
   echo "infra up"

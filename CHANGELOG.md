@@ -12,6 +12,15 @@ publishes images for (`v*.*.*`).
 
 ### Changed
 
+- **The local object store is RustFS 1.0.7 (was 1.0.0), and lake retention can be configured again (#492).**
+  RustFS 1.0.0 returned a malformed `x-amz-expiration` header on any bucket with a lifecycle rule
+  (rustfs/rustfs#8057, fixed in 1.0.1), which is why `LAKE_RETENTION_DAYS` had to stay `0`. It still
+  defaults to `0` (unlimited) — choose the retention and set it per
+  [`oss-lake-retention-runbook.md`](./docs/operations/oss-lake-retention-runbook.md); back up first, as
+  objects older than the period become due at once. Integration tests now pin the header and the actual
+  deletion of expired lake objects. Upgrading an existing `rustfs_data` volume: take a backup first (see the
+  upgrade runbook).
+
 - **gRPC ingress no longer stores a value-less frame as 0.0 (#663, breaking for pre-oneof gateways).** A
   `TelemetryFrame` whose `value` oneof is unset is now skipped as a missing reading and counted as
   `building_os.ingress.messages{result="no_value"}` (it is not in `StreamAck.accepted`). Before, it was
@@ -56,7 +65,7 @@ of the application layer was exercised end to end on the Compose stack (§3.5 th
 
 ### Known limitations
 
-- **Parquet lake retention is off by default (#492).** `building-os.minio` is RustFS 1.0.0, which breaks
+- **Parquet lake retention is off by default (#492; resolved after rc.3 — see Unreleased).** `building-os.minio` is RustFS 1.0.0, which breaks
   `PutObject` / `GetObject` / `HeadObject` once a bucket has any lifecycle (ILM) rule, so
   `LAKE_RETENTION_DAYS` now defaults to `0` (unlimited) in the compose files. Ingestion, compaction and
   queries are unaffected, but **lake objects never expire and disk use grows with ingest** — monitor

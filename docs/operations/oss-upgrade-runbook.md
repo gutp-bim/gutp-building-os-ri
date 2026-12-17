@@ -166,7 +166,7 @@ rc.3 のオブジェクトストアは RustFS で、**ディスク上の形式�
   （CLAUDE.md の「Local Development Services」参照）。`minio_data` をそのまま RustFS に載せ替えても読めない。
 - 移行後に rc.2 の compose へ戻すことはできない。戻すのは**アプリのイメージだけ**（上の段階 4）で、
   オブジェクトストアは RustFS のまま。**移行前に必ずバックアップ**（[oss-backup-restore-runbook.md](oss-backup-restore-runbook.md)）。
-- RustFS では `LAKE_RETENTION_DAYS` を 0 に保つ（[oss-lake-retention-runbook.md](oss-lake-retention-runbook.md)）。
+- RustFS 1.0.0 では `LAKE_RETENTION_DAYS` を 0 に保つ。1.0.1 以降（compose は 1.0.7）なら保持期間を設定できる（[oss-lake-retention-runbook.md](oss-lake-retention-runbook.md)）。
 
 ---
 
