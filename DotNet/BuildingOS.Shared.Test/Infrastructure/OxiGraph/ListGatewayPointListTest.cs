@@ -369,6 +369,57 @@ public class ListGatewayPointListTest
     }
 
     /// <summary>
+    /// #704: the attribute and device queries must be scoped by the gatewayId triple, not by a
+    /// VALUES list of every point IRI — the VALUES form costs a few ms per point in OxiGraph and
+    /// timed out (100 s) for a 30,000-point gateway.
+    /// </summary>
+    [Fact]
+    public async Task ListGatewayPointList_DetailQueries_AreScopedByGatewayId_NotByPointValuesList()
+    {
+        var handler = new RecordingFakeHandler();
+        var client = new OxiGraphClient(new HttpClient(handler), "http://oxigraph:7878");
+        var cache = new MemoryCache(Options.Create(new MemoryCacheOptions()));
+        var db = new OxiGraphDigitalTwinDatabase(client, cache);
+
+        var entries = await db.ListGatewayPointList("GW\"001");
+
+        Assert.Single(entries);
+        var detailQueries = handler.Queries
+            .Where(q => q.Contains("SELECT ?pt ?prop ?value", StringComparison.Ordinal)
+                        || q.Contains("SELECT ?pt ?devDt ?devId ?devName", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(2, detailQueries.Length);
+        Assert.All(detailQueries, q =>
+        {
+            Assert.Contains("gatewayId> \"GW\\\"001\"", q, StringComparison.Ordinal);
+            Assert.DoesNotContain("VALUES ?pt", q, StringComparison.Ordinal);
+            Assert.DoesNotContain("urn:point:PT001", q, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>Records every SPARQL query and answers the point-resolution query with one point.</summary>
+    private sealed class RecordingFakeHandler : HttpMessageHandler
+    {
+        public List<string> Queries { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var encodedBody = request.Content is not null ? await request.Content.ReadAsStringAsync(ct) : string.Empty;
+            var sparql = WebUtility.UrlDecode(encodedBody);
+            lock (Queries) Queries.Add(sparql);
+
+            var bindings = sparql.Contains("SELECT ?pt ?ptId", StringComparison.Ordinal)
+                ? @"{ ""pt"": {""type"":""uri"",""value"":""urn:point:PT001""}, ""ptId"": {""type"":""literal"",""value"":""PT001""} }"
+                : string.Empty;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    $@"{{ ""results"": {{ ""bindings"": [{bindings}] }} }}", Encoding.UTF8, "application/sparql-results+json"),
+            };
+        }
+    }
+
+    /// <summary>
     /// Fakes the OxiGraph `/query` endpoint over a fixed (GatewayId, PointId, Name) dataset, filtering
     /// bindings by the gatewayId string literal embedded in <c>ListGatewayPointList</c>'s SPARQL query
     /// (the only place in that query where the gatewayId predicate is followed by a quoted literal
