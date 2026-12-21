@@ -383,7 +383,9 @@ public class ListGatewayPointListTest
 
         var entries = await db.ListGatewayPointList("GW\"001");
 
-        Assert.Single(entries);
+        var entry = Assert.Single(entries);
+        Assert.Equal("LOCAL001", entry.LocalId);
+        Assert.Equal("DEV1", entry.DeviceId);
         var detailQueries = handler.Queries
             .Where(q => q.Contains("SELECT ?pt ?prop ?value", StringComparison.Ordinal)
                         || q.Contains("SELECT ?pt ?devDt ?devId ?devName", StringComparison.Ordinal))
@@ -397,7 +399,7 @@ public class ListGatewayPointListTest
         });
     }
 
-    /// <summary>Records every SPARQL query and answers the point-resolution query with one point.</summary>
+    /// <summary>Records every SPARQL query and answers each of the three queries for one point.</summary>
     private sealed class RecordingFakeHandler : HttpMessageHandler
     {
         public List<string> Queries { get; } = [];
@@ -408,8 +410,14 @@ public class ListGatewayPointListTest
             var sparql = WebUtility.UrlDecode(encodedBody);
             lock (Queries) Queries.Add(sparql);
 
-            var bindings = sparql.Contains("SELECT ?pt ?ptId", StringComparison.Ordinal)
-                ? @"{ ""pt"": {""type"":""uri"",""value"":""urn:point:PT001""}, ""ptId"": {""type"":""literal"",""value"":""PT001""} }"
+            const string pt = @"""pt"": {""type"":""uri"",""value"":""urn:point:PT001""}";
+            var bindings =
+                sparql.Contains("SELECT ?pt ?ptId", StringComparison.Ordinal)
+                    ? $@"{{ {pt}, ""ptId"": {{""type"":""literal"",""value"":""PT001""}} }}"
+                : sparql.Contains("SELECT ?pt ?prop ?value", StringComparison.Ordinal)
+                    ? $@"{{ {pt}, ""prop"": {{""type"":""uri"",""value"":""https://www.sbco.or.jp/ont/localId""}}, ""value"": {{""type"":""literal"",""value"":""LOCAL001""}} }}"
+                : sparql.Contains("SELECT ?pt ?devDt ?devId ?devName", StringComparison.Ordinal)
+                    ? $@"{{ {pt}, ""devDt"": {{""type"":""uri"",""value"":""urn:dtid:dev1""}}, ""devId"": {{""type"":""literal"",""value"":""DEV1""}} }}"
                 : string.Empty;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {

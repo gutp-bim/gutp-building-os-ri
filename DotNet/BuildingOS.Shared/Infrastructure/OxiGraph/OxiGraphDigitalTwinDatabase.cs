@@ -500,8 +500,9 @@ GROUP BY ?devDt ?devId ?devName ?floorDt ?floorId ?floorName ?spaceDt ?spaceId ?
         // with all OPTIONAL joins lets OxiGraph consider every Point/Equipment pair in a large Twin,
         // so attributes and devices are fetched by two separate queries. Both are scoped by the same
         // gatewayId triple as this one rather than by a VALUES list of the point IRIs: a VALUES list
-        // costs a few ms per point in OxiGraph and timed out at 30,000 points (#704), while the
-        // gatewayId lookup stays proportional to this gateway's points.
+        // costs a few ms per point in OxiGraph and timed out at 30,000 points (#704). The attribute
+        // query then only touches this gateway's points; the device query also joins Equipment,
+        // so its cost still depends on OxiGraph's join order.
         var pointRows = await _client.QueryAsync($@"{Prefixes}
 SELECT ?pt ?ptId
 WHERE {{
