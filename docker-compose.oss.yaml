@@ -444,9 +444,8 @@ services:
       # SoS デモ(#124 で既定シードした twin.ttl の gateway_id)向けの制御 binding (#81)。
       # gw-001 のエントリとキーが異なるため共存可能 — 辞書全体を読むだけの単純なマップ。
       GatewayConnectionTypes__Map__GW-SOS-001: "bacnet-sim"
-      # Dev サンプルツイン(#124)。空文字を渡せば起動時シードを無効化できる。起動のたびに
-      # デフォルトグラフを全置換するため、/admin/twin 経由の手動編集は再起動で失われる —
-      # dev quickstart として意図的な挙動(docs/guides/getting-started.md に明記)。
+      # Dev サンプルツイン(#124)。空文字を渡せば起動時シードを無効化できる。シードは store が
+      # 空のときだけ投入され(#484)、既にツインがあれば再起動しても上書きしない。
       # `:-` ではなく `-` を使う: `:-` は空文字も未設定と同じに扱って既定値に置き換えるため、
       # `OXIGRAPH_SEED_TTL_PATH=` で無効化できなくなる(#705)。
       OXIGRAPH_SEED_TTL_PATH: ${OXIGRAPH_SEED_TTL_PATH-/fixtures/e2e/twin.ttl}
