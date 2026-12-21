@@ -8,8 +8,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="AWSSDK.Core" Version="4.1.100" />
-      <PackageReference Include="AWSSDK.S3" Version="4.1.100" />
+        <PackageReference Include="AWSSDK.Core" Version="4.1.100.2" />
+      <PackageReference Include="AWSSDK.S3" Version="4.1.100.2" />
       <PackageReference Include="Npgsql" Version="10.0.4" />
       <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
       <PackageReference Include="Parquet.Net" Version="4.25.0" />
@@ -25,7 +25,7 @@
            (EntityFrameworkCore.Design carries 9.0.3 but is PrivateAssets=all.) -->
       <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
       <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-      <PackageReference Include="TinyCsvParser" Version="3.0.13" />
+      <PackageReference Include="TinyCsvParser" Version="3.0.15" />
       <!-- OpenTelemetry -->
       <PackageReference Include="OpenTelemetry" Version="1.22.0" />
       <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
