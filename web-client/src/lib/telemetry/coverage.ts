@@ -15,6 +15,8 @@
  * {@link bucketsFromCounts} で同じバケットに組み立てる。
  */
 
+import { hasNoPeriodicInterval } from "./freshness-threshold";
+
 export const COVERAGE_BUCKET_SECONDS = 15 * 60;
 export const COVERAGE_BUCKET_COUNT = 96;
 export const COVERAGE_WINDOW_SECONDS =
@@ -207,11 +209,11 @@ export type CoverageFetchPlan =
   | { kind: "raw"; start: Date; end: Date }
   /** 高頻度ポイント: raw は取らず、サーバに 15 分ごとの件数を数えてもらう（#551）。 */
   | { kind: "server"; end: Date }
-  | { kind: "unavailable"; reason: "no-interval" };
+  | { kind: "unavailable"; reason: "no-interval" | "not-periodic" };
 
 /**
  * coverage を出すためにどの範囲の raw を取るか（取ってよいか）を決める。期待周期が無ければ
- * expected が決まらないので出せない。宣言周期から見て 24h の件数が
+ * expected が決まらないので出せない（周期なしと宣言された 0（#720）は、未設定と理由を分ける）。宣言周期から見て 24h の件数が
  * {@link MAX_RAW_COVERAGE_SAMPLES} を超えるなら raw は取らず、サーバ側の集計（#551）に回す。
  */
 export function planCoverageFetch({
@@ -223,6 +225,9 @@ export function planCoverageFetch({
   windowEnd: Date;
   maxRawSamples?: number;
 }): CoverageFetchPlan {
+  if (hasNoPeriodicInterval(intervalSeconds)) {
+    return { kind: "unavailable", reason: "not-periodic" };
+  }
   if (
     intervalSeconds === null ||
     intervalSeconds === undefined ||

@@ -249,6 +249,7 @@ const POINT_LOOKUP_MAX_PAGES = 10;
  * **ID が完全一致する行**だけを採る。所属建物・機器が分かっていれば `buildingDtId` / `deviceDtId` で絞り、部分一致の
  * 巻き添え（`PT-1` に対する `PT-10`）を減らす。一覧は重篤度順なので、巻き添えが多いと目的の行が
  * 1 頁目に来ないことがある — 見つかるか、該当件数を読み切るまで頁を進める。該当行が無ければ null。
+ * 監視対象外の Point（#635 / #720）も行を持つ（gateway の接続状態を出す）ので、既定で外れる分も含めて引く。
  */
 export async function fetchPointHealthRow(
   pointId: string,
@@ -260,6 +261,7 @@ export async function fetchPointHealthRow(
     const page = await fetchPage({
       ...DEFAULT_HEALTH_QUERY,
       q: pointId,
+      includeUnmonitored: true,
       deviceDtId: scope.deviceDtId,
       // 建物を付けると、サーバはその 1 棟ぶんだけ分類する（無いと認可された全建物ぶん、#547）。
       buildingDtId: scope.buildingDtId,

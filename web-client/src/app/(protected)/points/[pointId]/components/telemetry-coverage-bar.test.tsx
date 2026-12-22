@@ -83,6 +83,18 @@ describe("TelemetryCoverageBar (#457)", () => {
     );
   });
 
+  it("#720: says the point has no period, not that the interval is unset", () => {
+    render(
+      <TelemetryCoverageBar
+        state={{ kind: "unavailable", reason: "not-periodic" }}
+      />,
+    );
+
+    const text = screen.getByTestId("coverage-unavailable");
+    expect(text).toHaveTextContent("周期なし");
+    expect(text).not.toHaveTextContent("未設定");
+  });
+
   it("shows loading and error states", () => {
     const { rerender } = render(
       <TelemetryCoverageBar state={{ kind: "loading" }} />,

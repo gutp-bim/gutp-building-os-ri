@@ -28,8 +28,11 @@ describe("resolveExpectedIntervalSeconds", () => {
   });
 
   it("ignores non-positive, NaN, or non-finite intervals and continues down the hierarchy", () => {
-    // A zero/negative expected interval is meaningless (would make everything stale); skip it.
-    expect(resolveExpectedIntervalSeconds({ point: 0, device: 90 })).toBe(90);
+    // An unusable interval would make everything stale; skip it. A zero on the point itself is not this:
+    // it declares "no periodic interval" (#720) and never falls back — see the tests for that below.
+    expect(
+      resolveExpectedIntervalSeconds({ point: null, device: 0, gateway: 30 }),
+    ).toBe(30);
     expect(resolveExpectedIntervalSeconds({ point: -5, gateway: 30 })).toBe(30);
     expect(
       resolveExpectedIntervalSeconds({ point: Number.NaN, device: 45 }),
