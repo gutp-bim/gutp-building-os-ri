@@ -68,7 +68,8 @@ sequenceDiagram
 
 ## 3. ツインへの登録（ひな形）
 
-ビルごとに、仮想の機器「テナント問合せ受付」と受付の Point を 1 つずつ置く。
+ビルごとに、仮想の機器「テナント問合せ受付」と**既定の受付の Point** を 1 つ置く。フロアやテナントで分けたい
+ときは、受付の Point を足す（§3.4）。
 
 ```turtle
 @prefix sbco: <https://www.sbco.or.jp/ont/> .
@@ -113,14 +114,35 @@ BOS の間が切れている」という正しい警報になる。接続は保�
 value は通し番号なので、数値のしきい値（ADR-0005）には意味が無い。「未解決が何件」という警報が要るなら、
 状態を持つワークオーダーシステムが、別の Point として出す。
 
+### 3.4 受付の Point を分ける（フロアごと・テナントごと）
+
+受付の Point はビルに 1 つでなくてよい。1 つの gateway id の下に何個でも置け、接続（§4.3）は増えない。
+**誰が読むか**が違うときに分ける。場所や分類で絞るだけなら、`data` の `locationId` と `category` で足りる。
+
+| 分け方 | 向いている場合 | 注意点 |
+|---|---|---|
+| ビルに 1 つ（既定） | 対応の窓口が 1 つ | その Point を読める人には、全テナントの受付の要約が見える |
+| フロアごと | フロアで管理会社や担当が違う | 共用部やフロアの分からない受付は、既定の Point に送る |
+| テナントごと | テナント専用の窓口がある、ほかのテナントに見せない | 入退去のたびにツインと権限を直す。複数のビルに入るテナントは、ビルごとに Point を置く |
+
+守ること:
+
+- **既定の Point は必ず置く。** どの分け方にも当てはまらない受付の行き先にする。
+- **1 件の受付は 1 つの Point だけに送る。** フロア用とテナント用の両方に送ると、二重にチケット化されうる。
+- **通し番号は Point ごとに振る（§4）。** ビルで共通の番号にすると、読む側が欠番を見分けられない。
+- **分けただけでは、読める人は絞れない。** 読み取りの権限は祖先から引き継がれる
+  （`DefaultAuthorizationService.CanAccessAsync`）。ビル・フロア・機器の read 権限があれば、その下の受付の Point は
+  すべて読める。ほかのテナントに見せないなら、テナントの利用者にビル全体やフロア全体の read 権限を付けず、
+  受付の機器をテナントが read 権限を持つ場所の下に置かない。
+
 ## 4. 送る側（Portal）の契約
 
 | 項目 | 内容 |
 |---|---|
 | 送り手 | Portal の BFF に組み込んだ BOS アダプタ。既存の問合せの配送（outbox・再試行・失敗の通知）の、送り先の 1 つとして置く |
 | 経路 | `GatewayIngress.StreamTelemetry`（`proto/gateway_ingress.proto`）。`StreamAck` はストリームを閉じたときに 1 回だけ返るので、1 件ごとに短いストリームを開き、送って閉じ、`accepted` を確かめる。`GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true` の配備では、フレームの `gateway_id` が mTLS の信頼ヘッダと一致する必要があるので、gateway id（＝ビル）ごとにストリームを分ける |
-| `point_id` | そのビルの受付の Point（例 `B1-INQUIRY`） |
-| `value_num` | **ビルごとの受付の通し番号**。単調に増やし、巻き戻さない（DB の復元後も、前の値より大きくする） |
+| `point_id` | 受付の Point（例 `B1-INQUIRY`）。Portal の振り分け表で「テナント → フロア → ビルの既定」の順に、最初に当てはまったものを選ぶ。**受付時に決めて保存**し、後で振り分けを変えても、その受付の送り先は変えない |
+| `value_num` | **受付の Point ごとの通し番号**。受付番号（`receiptNo`、ビル単位）とは別に持つ。単調に増やし、巻き戻さない（DB の復元後も、前の値より大きくする） |
 | `timestamp` | Portal が受け付けた時刻。通し番号と一緒に受付時に決めて保存する（RFC 3339、UTC）。**同じ Point で同じ時刻を出さない**（§4.1） |
 | `attributes` | 受付の要約（§4.2）。そのまま validated telemetry の `data` に入る |
 
@@ -129,9 +151,9 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
 テレメトリの id は `{pointId}.{timestamp の unix µs}` で、Parquet lake はこの id で重複を除く
 （`GatewayIngressService.TelemetryId`）。そのため、次の 2 つが成り立つ。
 
-- 同じビルで同じ µs の受付が 2 件あると、lake で 1 件にまとまる。Portal は時刻の µs の桁を受付ごとにずらす
+- 同じ Point で同じ µs の受付が 2 件あると、lake で 1 件にまとまる。Portal は時刻の µs の桁を受付ごとにずらす
   などして、同じ Point の時刻を一意にする。
-- 送り直すときは、**最初と同じ timestamp** で送る。そうすれば、送り直しで重複しない。
+- 送り直すときは、**最初と同じ Point・通し番号・timestamp** で送る。そうすれば、送り直しで重複しない。
 
 `accepted` が 1 になるまで（JetStream に永続化されるまで）は、配送済みにしないで送り直す。`accepted` が 0 の
 ときは、一時的な失敗と、ツインに Point が無い・gateway id が合わないという設定の誤りを、応答だけでは区別
@@ -172,13 +194,14 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
 ## 5. 読む側（ワークオーダーシステム）の手順
 
 1. **権限:** client credentials のトークンに、受付の Point の read 権限を付ける（#667 以降、アプリのトークンは
-   持っている権限の分しか許されない。`docs/operations/keycloak-permission-mapping.md`）。
+   持っている権限の分しか許されない。`docs/operations/keycloak-permission-mapping.md`）。読む Point の一覧は
+   設定で持つ。
 2. **変化を知る:** `TelemetryNotificationService.WatchLatest(point_ids)` で通し番号を受け取る（1 本のストリームで
-   1〜100 Point）。`LatestValueEvent` には `data` が無いので、これは合図として使う。ストリームは 5 分か、
+   1〜100 Point。超えるならストリームを分ける）。`LatestValueEvent` には `data` が無いので、これは合図として使う。ストリームは 5 分か、
    トークンの期限で閉じるので、閉じたら張り直す。
 3. **要約を読む:** `GET /api/v1/telemetries/query?pointId=B1-INQUIRY&latest=true` で、最新の `data`
    （JSON 文字列）を読む。
-4. **取りこぼしを埋める:** 最大の番号だけでなく、まだ受け取っていない番号（欠番）を覚えておく。欠番があれば、
+4. **取りこぼしを埋める:** 最大の番号だけでなく、まだ受け取っていない番号（欠番）を **Point ごとに**覚えておく。欠番があれば、
    `GET /api/v1/telemetries/query?pointId=B1-INQUIRY&start=…&end=…`（`granularity=raw`）で、間の受付を取り直す。
    - 最新値の置き場は `HOT_STORE_COALESCE_MS`（既定 100 ms）のうちの値を 1 つにまとめる。`WatchLatest` も、
      読む側が遅れると間の値を飛ばす。そのため、番号が飛ぶことは正常に起こる。
