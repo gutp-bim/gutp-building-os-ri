@@ -13,25 +13,57 @@
 | ワークオーダーシステム | チケット化・実行・報告（申請者へのメール）・クローズ・記録 | 受付の窓口 |
 
 BOS は原則ステートレスなので、要求ごとの ID も状態も持たない。BOS が返すのは gRPC の
-`StreamAck.accepted`（JetStream に永続化した件数）だけで、これが HTTP の 202 にあたる。受付番号は Portal が
-採番し、Portal は `accepted` を見て「受け付けました（B1-0042）」と表示する。その先の進み具合は Portal の責務ではない。
+`StreamAck.accepted`（JetStream に永続化した件数）だけで、これが HTTP の 202 にあたる。
+
+受付の責務は Portal にある。Portal は受付番号を採番し、受付と配送の予定（outbox）を自分の DB に残した時点で
+「受け付けました（B1-0042）」と表示する。BOS が止まっていても受付は止めず、届くまで裏で送り直す。その先の
+進み具合は Portal の責務ではない。
 
 ## 2. データの流れ
 
-```
-入居者 → Portal（受付番号を採番・ログに残す）
-          │ gRPC GatewayIngress.StreamTelemetry
-          │   value = ビルごとの通し番号, data = 受付の要約（個人情報なし）
-          ▼
-         BOS（ConnectorWorker → building-os.validated.telemetry → Hot KV / Parquet lake）
-          │ REST / gRPC-web（Point ID 指定、client credentials）
-          ▼
-   ワークオーダーシステム
-     1. WatchLatest で通し番号の変化を知る
-     2. GET /api/v1/telemetries/query?latest=true で data を読む
-     3. 番号が飛んでいれば、期間指定（raw）で取り直す
-     4. 本文・メールアドレスは Portal に受付番号で照会する
-     5. チケット化 → 実行 → 報告 → クローズ
+Portal の BFF に組み込んだ簡易アダプタ（以下、BOS アダプタ）が、BOS に対して**受付専用のゲートウェイ**として
+振る舞う。テレメトリはゲートウェイから入る、という形を崩さず、BOS に例外の経路（REST の取り込み口など）を
+作らない。専用のゲートウェイのプロセスも増やさない。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor T as 入居者
+    box Tenant Portal（BFF のプロセス内）
+        participant P as 受付処理
+        participant A as BOS アダプタ
+    end
+    participant B as Building OS
+    participant W as ワークオーダーシステム
+
+    A->>B: GatewayEgress.Connect（Hello、ビルごとに 1 本を保つ）
+    W->>B: WatchLatest（受付の Point を購読）
+
+    Note over T,B: 受付
+    T->>P: 問合せを送信
+    P->>P: 受付番号・通し番号・時刻を決め、受付と outbox を保存
+    P-->>T: 「受け付けました（B1-0042）」
+    P->>A: 配送ジョブ
+    A->>B: StreamTelemetry（value = 通し番号, data = 要約）
+    B-->>A: StreamAck（accepted = 1）
+    opt 失敗・accepted = 0
+        A->>B: 同じ timestamp で送り直す
+    end
+
+    Note over B,W: 検知と取得
+    B-->>W: 通し番号の変化（data は含まない）
+    W->>B: GET /api/v1/telemetries/query?latest=true
+    B-->>W: value と data
+    opt 欠番がある
+        W->>B: 期間指定（granularity=raw）で取り直す
+        B-->>W: 間の受付
+    end
+    W->>P: 受付番号で本文・メールアドレスを照会（API は未決）
+    P-->>W: 詳細
+
+    Note over T,W: 対応
+    W->>W: チケット化 → 実行 → クローズ・記録
+    W-->>T: 完了の報告（メール）
 ```
 
 ## 3. ツインへの登録（ひな形）
@@ -70,8 +102,11 @@ gateway id が複数のビルにまたがるとシードの取り込みが失敗
 `sbco:interval` を `0`（または `-`）にして、周期なしの点として判定から外す（#720 / #721）。ポイントリストでは
 `interval` 列を `0` か `-` にする。
 
-判定から外すと、Portal が送れなくなっても BOS では気づけない。気づく必要があれば、Portal が最新の通し番号を
-一定の間隔で送り直し、`interval` に正の数を書く（読む側は `receiptNo` で重複を除くので、処理は変わらない）。
+`interval` は Point の判定だけに効き、ゲートウェイの接続の判定（`gateway_offline`、ADR-0004）には効かない。
+接続（`GatewayEgress.Connect`）を張らない gateway id は、重大度 critical の `gateway_offline` が起票されたまま
+解消しない（§8 の検証）。そのため BOS アダプタは接続を張り続ける（§4.3）。これで `gateway_offline` は「Portal と
+BOS の間が切れている」という正しい警報になる。接続は保ったまま送信だけが失敗している場合は BOS からは
+見えないので、Portal の配送の失敗の通知で気づく。
 
 ### 3.3 しきい値の警報は付けない
 
@@ -82,10 +117,11 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
 
 | 項目 | 内容 |
 |---|---|
-| 経路 | `GatewayIngress.StreamTelemetry`（`proto/gateway_ingress.proto`）。`GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true` の配備では、フレームの `gateway_id` が mTLS の信頼ヘッダと一致する必要があるので、gateway id（＝ビル）ごとにストリームを分ける |
+| 送り手 | Portal の BFF に組み込んだ BOS アダプタ。既存の問合せの配送（outbox・再試行・失敗の通知）の、送り先の 1 つとして置く |
+| 経路 | `GatewayIngress.StreamTelemetry`（`proto/gateway_ingress.proto`）。`StreamAck` はストリームを閉じたときに 1 回だけ返るので、1 件ごとに短いストリームを開き、送って閉じ、`accepted` を確かめる。`GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true` の配備では、フレームの `gateway_id` が mTLS の信頼ヘッダと一致する必要があるので、gateway id（＝ビル）ごとにストリームを分ける |
 | `point_id` | そのビルの受付の Point（例 `B1-INQUIRY`） |
 | `value_num` | **ビルごとの受付の通し番号**。単調に増やし、巻き戻さない（DB の復元後も、前の値より大きくする） |
-| `timestamp` | Portal が受け付けた時刻（RFC 3339、UTC）。**同じ Point で同じ時刻を出さない**（§4.1） |
+| `timestamp` | Portal が受け付けた時刻。通し番号と一緒に受付時に決めて保存する（RFC 3339、UTC）。**同じ Point で同じ時刻を出さない**（§4.1） |
 | `attributes` | 受付の要約（§4.2）。そのまま validated telemetry の `data` に入る |
 
 ### 4.1 時刻と送り直し
@@ -97,7 +133,11 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
   などして、同じ Point の時刻を一意にする。
 - 送り直すときは、**最初と同じ timestamp** で送る。そうすれば、送り直しで重複しない。
 
-`accepted` が増えるまで（JetStream に永続化されるまで）は、受け付けたと表示しない。
+`accepted` が 1 になるまで（JetStream に永続化されるまで）は、配送済みにしないで送り直す。`accepted` が 0 の
+ときは、一時的な失敗と、ツインに Point が無い・gateway id が合わないという設定の誤りを、応答だけでは区別
+できない。上限まで送り直しても 0 なら、失敗として運用に通知する。
+
+送り直しで、後の番号が前の番号より先に届くことがある。読む側は順序を前提にしない（§5）。
 
 ### 4.2 `data` のキー（`inquiry-intake/1-draft`）
 
@@ -118,6 +158,17 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
 - `gatewayId` は予約済みのキーで、送っても無視される。
 - 1 件の上限は 16 KiB（取り込みのレコードの上限）。
 
+### 4.3 ゲートウェイとしての接続
+
+- ビルごとの gateway id で `GatewayEgress.Connect`（`proto/gateway_egress.proto`、GatewayBridge）を開き、最初の
+  フレームで `Hello` を送って、開いたままにする。切れたら間隔を空けて張り直す。1 つのプロセスで複数のビルの
+  接続を持てる。
+- **1 つの gateway id の接続を持つのは、Portal の全レプリカのうち 1 つだけにする。** BOS は同じ gateway id の
+  新しい接続を優先し、前の接続を閉じる。2 つのレプリカが同時に張ると、奪い合いになる。Redis のロックなどで
+  担当を決め、担当が止まったら別のレプリカが引き継ぐ。テレメトリの送信（ingress）は、どのレプリカからでもよい。
+- 受付の Point は書き込み不可（`sbco:writable "false"`）なので、制御は扱わない。`ControlCommand` が届いたら
+  失敗の `ControlResult` を返す。`PointListUpdate` は使わない。
+
 ## 5. 読む側（ワークオーダーシステム）の手順
 
 1. **権限:** client credentials のトークンに、受付の Point の read 権限を付ける（#667 以降、アプリのトークンは
@@ -127,12 +178,12 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
    トークンの期限で閉じるので、閉じたら張り直す。
 3. **要約を読む:** `GET /api/v1/telemetries/query?pointId=B1-INQUIRY&latest=true` で、最新の `data`
    （JSON 文字列）を読む。
-4. **取りこぼしを埋める:** 前に処理した番号と比べて飛んでいれば、
+4. **取りこぼしを埋める:** 最大の番号だけでなく、まだ受け取っていない番号（欠番）を覚えておく。欠番があれば、
    `GET /api/v1/telemetries/query?pointId=B1-INQUIRY&start=…&end=…`（`granularity=raw`）で、間の受付を取り直す。
    - 最新値の置き場は `HOT_STORE_COALESCE_MS`（既定 100 ms）のうちの値を 1 つにまとめる。`WatchLatest` も、
      読む側が遅れると間の値を飛ばす。そのため、番号が飛ぶことは正常に起こる。
    - 期間指定は Parquet lake から読むので、書き出し（`PARQUET_FLUSH_INTERVAL`、分単位）までは現れない。
-     見つからない番号は、少し待ってから取り直す。
+     見つからない番号は、少し待ってから取り直す。Portal がまだ送り直している途中のこともある。
    - 応答に `X-Partial-Result: true` が付いたら、期間を分けて取り直す。
 5. **重複を除く:** `receiptNo` で除く。同じ受付が 2 回届いても、1 件として処理する。
 6. **詳細を得る:** 本文と申請者のメールアドレスは、Portal に `receiptNo` で照会する（Portal 側の API。この
@@ -150,16 +201,27 @@ gRPC の取り込みで run context の検証（ADR-0012）を有効にしてい
 
 来訪の予約・入館許可は別のシステムの責務とし、この文書の範囲外とする（IF-BSSP-026）。
 
-## 8. 未決事項
+## 8. 検証の記録（2026-12-22）
 
-- 受付の gateway id（`tenant-portal-B1` など）が GatewayBridge の接続状態（ADR-0004）やヘルスイベントの
-  `gateway_offline` にどう見えるか。egress を張らない gateway として扱えるかを、配備で確かめる。
-- クラウドの Portal から、ConnectorWorker の gRPC 取り込み口（mTLS の ingress）に届く配備にすること。
+`docker-compose.oss.yaml` のスタックを #721 のブランチで立ち上げ、§3 のひな形に沿った受付の Point を置いて、
+grpcurl を送り手にして確かめた。Portal の BOS アダプタとワークオーダーシステムの実装は、まだ無い。
+
+| 確かめたこと | 結果 |
+|---|---|
+| 受付の Point に 2 件送り、`/telemetries/query` で `data` 付きで読み返す | 2 件とも読めた。`latest=true` は後の 1 件を返した |
+| `sbco:interval "0"` の Point の判定 | `NotMonitored`。Point のヘルスイベントは出ない。画面は「判定対象外」 |
+| 接続を張らない gateway id | `gateway_offline`（critical）が起票され、解消しない |
+| `Connect` を開いて `Hello` を送り、開いたままにした gateway id | 「接続中」になる（模擬の設備ゲートウェイの id で確認） |
+
+## 9. 未決事項
+
+- クラウドの Portal から、gRPC の口 2 つ（ConnectorWorker の取り込み口と、GatewayBridge の接続口）に届く配備に
+  すること。mTLS を使う配備で、ビル（gateway id）ごとの証明書を Portal にどう持たせるか。
 - Portal とワークオーダーシステムの間の詳細の照会 API（tenant-portal と workorder-impl で決める）。
 
 ## 関連
 
 - #703（gutp-building-os-ri）、tenant-portal#369、BSSP ADR-002・IF-BSSP-014-SERVICE / 010
 - tenant-portal ADR-0017 と BOS-12 草案（Redis Streams 経由の案。この文書の方式で置き換える）
-- ADR-0005（警報モデル）、ADR-0006（非数値の値）、ADR-0012（run context）、#720（周期なしの点を判定から外す）
+- ADR-0004（ゲートウェイの接続状態）、ADR-0005（警報モデル）、ADR-0006（非数値の値）、ADR-0012（run context）、#720（周期なしの点を判定から外す）
 - `docs/guides/gateway-onboarding-checklist.md`（gateway の登録の手順）
