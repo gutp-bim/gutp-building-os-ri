@@ -55,7 +55,7 @@ BOS は原則ステートレスなので、要求ごとの ID も状態も持た
     sbco:pointType "Alarm" ;                          # brick:Alarm 相当
     sbco:gatewayId "tenant-portal-B1" ;               # ビルごとに別の gateway id
     sbco:writable "false" ;
-    bos:reportsTelemetry "false" .                    # データ健全性の判定から外す（§3.2）
+    sbco:interval "0" .                               # 周期なし → データ健全性の判定から外す（§3.2、#720）
 ```
 
 ### 3.1 gateway id はビルごとに分ける
@@ -67,10 +67,11 @@ gateway id が複数のビルにまたがるとシードの取り込みが失敗
 ### 3.2 データ健全性とヘルスイベント
 
 受付は不定期にしか来ない。そのため、ふつうの Point と同じに扱うと、データ健全性が stale / missing を出し続ける。
-`bos:reportsTelemetry false` を付けて判定から外す（#635）。
+`sbco:interval` を `0`（または `-`）にして、周期なしの点として判定から外す（#720 / #721）。ポイントリストでは
+`interval` 列を `0` か `-` にする。
 
-この語は本来「値を報告しない点」のための宣言なので、意味は少しずれる。不定期に値が来るイベント型の Point を表す
-語彙が要るかどうかは、§8 の未決事項とする。
+判定から外すと、Portal が送れなくなっても BOS では気づけない。気づく必要があれば、Portal が最新の通し番号を
+一定の間隔で送り直し、`interval` に正の数を書く（読む側は `receiptNo` で重複を除くので、処理は変わらない）。
 
 ### 3.3 しきい値の警報は付けない
 
@@ -151,7 +152,6 @@ gRPC の取り込みで run context の検証（ADR-0012）を有効にしてい
 
 ## 8. 未決事項
 
-- 不定期のイベント型 Point を表す語彙（`bos:reportsTelemetry false` の流用でよいか）。
 - 受付の gateway id（`tenant-portal-B1` など）が GatewayBridge の接続状態（ADR-0004）やヘルスイベントの
   `gateway_offline` にどう見えるか。egress を張らない gateway として扱えるかを、配備で確かめる。
 - クラウドの Portal から、ConnectorWorker の gRPC 取り込み口（mTLS の ingress）に届く配備にすること。
@@ -161,5 +161,5 @@ gRPC の取り込みで run context の検証（ADR-0012）を有効にしてい
 
 - #703（gutp-building-os-ri）、tenant-portal#369、BSSP ADR-002・IF-BSSP-014-SERVICE / 010
 - tenant-portal ADR-0017 と BOS-12 草案（Redis Streams 経由の案。この文書の方式で置き換える）
-- ADR-0005（警報モデル）、ADR-0006（非数値の値）、ADR-0012（run context）
+- ADR-0005（警報モデル）、ADR-0006（非数値の値）、ADR-0012（run context）、#720（周期なしの点を判定から外す）
 - `docs/guides/gateway-onboarding-checklist.md`（gateway の登録の手順）
