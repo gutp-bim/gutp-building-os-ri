@@ -33,6 +33,11 @@ public class Point
     public float? Scale { get; set; }
     public string? InstallationArea { get; set; }
     public string? Unit { get; set; }
+    /// <summary>
+    /// <c>sbco:interval</c>: the gateway's expected reporting period in seconds (#183). <c>0</c> means the point has
+    /// no periodic interval (#720) — the twin's <c>"0"</c> and <c>"-"</c> both read as <c>0</c>, and data health
+    /// does not judge such a point. <c>null</c> when undeclared (the system default threshold applies).
+    /// </summary>
     public float? Interval { get; set; }
 
     /// <summary>Protocol-native point address (for MQTT, the concrete topic).</summary>

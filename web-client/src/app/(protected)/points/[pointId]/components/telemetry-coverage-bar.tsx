@@ -31,6 +31,8 @@ const LEVEL_LABEL: Record<CoverageLevel, string> = {
 
 const UNAVAILABLE_TEXT = {
   "no-interval": "期待更新周期が未設定のため、受信率を計算できません。",
+  "not-periodic":
+    "周期なし（interval が 0 か -）の Point のため、受信率は計算しません。",
   partial:
     "保存データの読み取りが上限で打ち切られたため、24h の受信状況を確定できません（欠測とは限りません）。",
 } as const;

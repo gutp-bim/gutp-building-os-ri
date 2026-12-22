@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_STALE_INTERVAL_MULTIPLIER,
+  hasNoPeriodicInterval,
   resolveExpectedIntervalSeconds,
   resolveStaleThresholdSeconds,
 } from "./freshness-threshold";
@@ -27,8 +28,11 @@ describe("resolveExpectedIntervalSeconds", () => {
   });
 
   it("ignores non-positive, NaN, or non-finite intervals and continues down the hierarchy", () => {
-    // A zero/negative expected interval is meaningless (would make everything stale); skip it.
-    expect(resolveExpectedIntervalSeconds({ point: 0, device: 90 })).toBe(90);
+    // An unusable interval would make everything stale; skip it. A zero on the point itself is not this:
+    // it declares "no periodic interval" (#720) and never falls back — see the tests for that below.
+    expect(
+      resolveExpectedIntervalSeconds({ point: null, device: 0, gateway: 30 }),
+    ).toBe(30);
     expect(resolveExpectedIntervalSeconds({ point: -5, gateway: 30 })).toBe(30);
     expect(
       resolveExpectedIntervalSeconds({ point: Number.NaN, device: 45 }),
@@ -91,5 +95,28 @@ describe("resolveStaleThresholdSeconds", () => {
 
   it("exposes the default multiplier constant (3), mirroring the registry default", () => {
     expect(DEFAULT_STALE_INTERVAL_MULTIPLIER).toBe(3);
+  });
+});
+
+describe("hasNoPeriodicInterval (#720)", () => {
+  it('is true only for an explicit 0 (the twin\'s "0" or "-")', () => {
+    expect(hasNoPeriodicInterval(0)).toBe(true);
+    expect(hasNoPeriodicInterval(-0)).toBe(true);
+  });
+
+  it("is false for undeclared and every other unusable value — those keep the default threshold", () => {
+    for (const v of [null, undefined, -1, Number.NaN, 60]) {
+      expect(hasNoPeriodicInterval(v)).toBe(false);
+    }
+  });
+
+  it("stops the expected-interval resolution at the point — no device / gateway fallback", () => {
+    expect(
+      resolveExpectedIntervalSeconds({ point: 0, device: 120, gateway: 300 }),
+    ).toBeNull();
+    // An unusable non-zero point value still falls through, as before.
+    expect(resolveExpectedIntervalSeconds({ point: -1, device: 120 })).toBe(
+      120,
+    );
   });
 });

@@ -77,7 +77,7 @@ public sealed class PointHealthLedger(
 
                 var hasEntry = _index.TryGet(point.Id, out var entry);
 
-                // #635: a point that structurally never reports a value is not classified at all — it would
+                // #635 / #720: a point that never reports a value, or reports without a period, is not classified at all — it would
                 // read as Missing forever. Its last receipt is still shown, so a wrong declaration is visible.
                 var monitoring = PointMonitoringPolicy.Resolve(point);
                 if (!monitoring.Monitored)

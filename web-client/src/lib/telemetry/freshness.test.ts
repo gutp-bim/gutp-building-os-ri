@@ -139,3 +139,33 @@ describe("classifyPointFreshness", () => {
     ]);
   });
 });
+
+describe("classifyPointFreshness — not monitored (#720)", () => {
+  it("classifies a point with no periodic interval as notMonitored, however old, keeping its age", () => {
+    const [r] = classifyPointFreshness(
+      [{ pointId: "EV", lastSeen: ago(3600), notMonitored: true }],
+      NOW,
+      DEFAULT_STALE_THRESHOLD_SECONDS,
+    );
+
+    expect(r).toEqual({
+      pointId: "EV",
+      status: "notMonitored",
+      ageSeconds: 3600,
+    });
+  });
+
+  it("classifies a never-received point with no periodic interval as notMonitored, not missing", () => {
+    const [r] = classifyPointFreshness(
+      [{ pointId: "EV", lastSeen: null, notMonitored: true }],
+      NOW,
+      DEFAULT_STALE_THRESHOLD_SECONDS,
+    );
+
+    expect(r).toEqual({
+      pointId: "EV",
+      status: "notMonitored",
+      ageSeconds: null,
+    });
+  });
+});

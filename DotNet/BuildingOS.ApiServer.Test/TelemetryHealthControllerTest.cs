@@ -727,6 +727,26 @@ public class TelemetryHealthControllerTest
 
     private static PointDetail ReleasePoint(string pointId) { var d = Detail(pointId, "解除"); d.Point!.IsReleasePoint = true; d.Point.Writable = true; return d; }
     private static PointDetail NoTelemetry(string pointId) { var d = Detail(pointId, "書込専用"); d.Point!.ReportsTelemetry = false; d.Point.Writable = true; return d; }
+    private static PointDetail NoInterval(string pointId) { var d = Detail(pointId, "受付"); d.Point!.Interval = 0f; return d; }
+
+    [Fact]
+    public async Task IntervalZeroPoint_IsNotMonitored_EvenWhenItsLastValueIsOld()
+    {
+        // #720: an event-type point (sbco:interval "0" / "-") that last reported an hour ago is quiet, not stale.
+        var h = Build(Detail("P-OK"), NoInterval("P-EV"));
+        h.Index.Set("P-OK", Now.AddSeconds(-10));
+        h.Index.Set("P-EV", Now.AddHours(-1));
+
+        var summary = Body(await h.Controller.Summary(null, null, null, null, null, null));
+        var items = Body(await Get(h, includeUnmonitored: true)).Items.ToDictionary(i => i.PointId);
+
+        Assert.Equal(1, summary.TotalPoints);
+        Assert.Equal(0, summary.Stale);
+        Assert.Equal(1, summary.NotMonitored);
+        Assert.Equal(new PointMonitoring(false, NotMonitoredReason.NoPeriodicInterval), items["P-EV"].Monitoring);
+        Assert.Equal(FreshnessStatus.NotMonitored, items["P-EV"].Freshness.Status);
+        Assert.Equal(Now.AddHours(-1), items["P-EV"].Freshness.LastSeen);
+    }
 
     [Fact]
     public async Task ReleaseAndDeclaredPoints_AreNotListed_NorCountedAsMissing_ByDefault()

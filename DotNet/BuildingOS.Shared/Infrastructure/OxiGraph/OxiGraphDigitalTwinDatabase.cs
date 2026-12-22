@@ -843,7 +843,7 @@ WHERE {{
             DeviceIdBacnet = r.GetValueOrDefault("devIdBac"),
             ObjectTypeBacnet = r.GetValueOrDefault("objType"),
             InstanceNoBacnet = TryParseNullableInt(r.GetValueOrDefault("instNo")),
-            Interval = TryParseNullableFloat(r.GetValueOrDefault("ptInterval")),
+            Interval = ParseInterval(r.GetValueOrDefault("ptInterval")),
             LocalId = r.GetValueOrDefault("ptLocalId"),
             Protocol = GatewayPointProtocolResolver.Resolve(
                 r.GetValueOrDefault("ptProtocol"),
@@ -906,6 +906,11 @@ WHERE {{
 
     private static int? TryParseNullableInt(string? value)
         => int.TryParse(value, out var parsed) ? parsed : null;
+
+    // #720: "-" declares "no periodic interval" exactly like "0", so it reads as 0 (not as an unparseable null,
+    // which would mean "undeclared" and fall back to the system default threshold).
+    internal static float? ParseInterval(string? value)
+        => value?.Trim() == "-" ? 0f : TryParseNullableFloat(value);
 
     // sbco:interval literals are culture-independent (e.g. "60"); parse with the invariant culture so
     // a comma-decimal locale can't misread them.

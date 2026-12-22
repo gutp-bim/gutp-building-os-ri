@@ -126,7 +126,7 @@ HAVING (COUNT(DISTINCT ?b) > 1)", ct).ConfigureAwait(false);
             var previousClockRows = await _client.QueryAsync(ClockConfigurationGraph.BuildQuery(), ct).ConfigureAwait(false);
             var clockIssues = clockProjection.Validate().Concat(clockProjection.ValidateOwnership(new(previousClockRows))).Distinct().ToArray();
 
-            // #635: points data health will not judge (observation only — shown so a wrong declaration is caught).
+            // #635 / #720: points data health will not judge (observation only — shown so a wrong declaration is caught).
             var notMonitored = await ScalarCountAsync($@"
 SELECT (COUNT(DISTINCT ?pt) AS ?n) WHERE {{
   GRAPH <{materializedGraph}> {{
@@ -134,6 +134,8 @@ SELECT (COUNT(DISTINCT ?pt) AS ?n) WHERE {{
     {{ ?pt <{OxiGraphOntology.Prop_ReleaseOf}> ?target . }}
     UNION
     {{ ?pt <{OxiGraphOntology.Prop_ReportsTelemetry}> ?reports . FILTER(LCASE(STR(?reports)) IN (""false"", ""0"")) }}
+    UNION
+    {{ ?pt <{OxiGraphOntology.Prop_Interval}> ?interval . FILTER({NoPeriodicIntervalFilter}) }}
   }}
 }}", ct).ConfigureAwait(false);
 
@@ -210,6 +212,13 @@ SELECT (COUNT(DISTINCT ?pt) AS ?n) WHERE {{
 
         return new SparqlQueryResult(columns, capped, capped.Count, truncated, sw.ElapsedMilliseconds);
     }
+
+    // #720: the SPARQL side of OxiGraphDigitalTwinDatabase.ParseInterval + PointMonitoringPolicy.HasNoPeriodicInterval —
+    // an sbco:interval of "-" or any literal that reads as the number 0 ("0", "0.0"), surrounding whitespace ignored as
+    // float.TryParse does. The cast fails on "-" and on non-numbers, and an operand of || that errors
+    // does not matter when the other side is true, so "-" still matches.
+    internal const string NoPeriodicIntervalFilter =
+        "REGEX(STR(?interval), \"^\\\\s*-\\\\s*$\") || <http://www.w3.org/2001/XMLSchema#double>(REPLACE(STR(?interval), \"\\\\s\", \"\")) = 0";
 
     // Graph pattern binding every staged PointExt the hierarchy does not reach to ?pt + the reason
     // ?reason (#291). The candidate is always a PointExt of the staging graph, so an append judges
