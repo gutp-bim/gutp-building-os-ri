@@ -41,7 +41,7 @@ ShouldMergeTail(end, now, lookbackSec):
 ```
 INatsJSContext.CreateOrderedConsumerAsync("BUILDING_OS_VALIDATED", {
     DeliverPolicy = ByStartTime,
-    OptStartTime  = since,          // lake 最後の行の time + 1ns
+    OptStartTime  = since,          // max(start, min(end, now) - lookbackSec)
 })
 ```
 
@@ -49,6 +49,8 @@ INatsJSContext.CreateOrderedConsumerAsync("BUILDING_OS_VALIDATED", {
 - フェッチ上限: `PARQUET_TAIL_MAX_MSGS`（既定 2000）
 - タイムアウト: `PARQUET_TAIL_TIMEOUT_MS`（既定 3000ms）
 - デコード: `ValidTelemetryEnvelope`（既存 JSON パーサ再利用）→ pointId でフィルタ
+- `end` が現在より先なら、`since` は現在から数える（#722）
+- 読んだ行は、マージの前に `start` 以上 `end` 以下で絞る（lake の読み取りと同じ範囲、#722）
 
 ### マージ（TailMergedTelemetryStore）
 
