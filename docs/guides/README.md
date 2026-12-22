@@ -12,3 +12,4 @@
 - [Gateway Integration](gateway-integration.md)
 - [ゲートウェイ・オンボーディング・チェックリスト](gateway-onboarding-checklist.md)
 - [コネクタ開発](connector-development-guide.md)
+- [テナントの問い合わせを受付の Point として受け取る（案、#703）](tenant-inquiry-intake.md)
