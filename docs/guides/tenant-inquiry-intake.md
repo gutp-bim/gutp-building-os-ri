@@ -154,7 +154,9 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
 
 - 同じ Point で同じ µs の受付が 2 件あると、lake で 1 件にまとまる。Portal は時刻の µs の桁を受付ごとにずらす
   などして、同じ Point の時刻を一意にする。
-- 送り直すときは、**最初と同じ Point・通し番号・timestamp** で送る。そうすれば、送り直しで重複しない。
+- 送り直すときは、**最初と同じ Point・通し番号・timestamp** で送る。そうすれば、lake に
+  書き出した後は 1 件になる。書き出しの前は、期間指定の読み取りに同じ id の行が 2 件出ることがある
+  （`TailMergedTelemetryStore` は、書き出し前の行どうしの重複は除かない）。読む側は必ず `receiptNo` で除く（§5）。
 
 `accepted` が 1 になるまで（JetStream に永続化されるまで）は、配送済みにしないで送り直す。`accepted` が 0 の
 ときは、一時的な失敗と、ツインに Point が無い・gateway id が合わないという設定の誤りを、応答だけでは区別
@@ -198,7 +200,8 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
    持っている権限の分しか許されない。`docs/operations/keycloak-permission-mapping.md`）。読む Point の一覧は
    設定で持つ。
 2. **変化を知る:** `TelemetryNotificationService.WatchLatest(point_ids)` で通し番号を受け取る（1 本のストリームで
-   1〜100 Point。超えるならストリームを分ける）。`LatestValueEvent` には `data` が無いので、これは合図として使う。ストリームは 5 分か、
+   1〜100 Point。超えるならストリームを分ける）。`LatestValueEvent` には `data` が無いので、これは合図として使う。平文の
+   HTTP の口では gRPC-web で呼ぶ（通常の gRPC クライアントでは接続できなかった、§8）。ストリームは 5 分か、
    トークンの期限で閉じるので、閉じたら張り直す。
 3. **要約を読む:** `GET /api/v1/telemetries/query?pointId=B1-INQUIRY&latest=true` で、最新の `data`
    （JSON 文字列）を読む。
@@ -206,8 +209,9 @@ value は通し番号なので、数値のしきい値（ADR-0005）には意味
    `GET /api/v1/telemetries/query?pointId=B1-INQUIRY&start=…&end=…`（`granularity=raw`）で、間の受付を取り直す。
    - 最新値の置き場は `HOT_STORE_COALESCE_MS`（既定 100 ms）のうちの値を 1 つにまとめる。`WatchLatest` も、
      読む側が遅れると間の値を飛ばす。そのため、番号が飛ぶことは正常に起こる。
-   - 期間指定は Parquet lake から読むので、書き出し（`PARQUET_FLUSH_INTERVAL`、分単位）までは現れない。
-     見つからない番号は、少し待ってから取り直す。Portal がまだ送り直している途中のこともある。
+   - 期間指定は、Parquet lake と、まだ書き出していない直近の分を合わせて返す。直近の分の読み取りに失敗すると
+     lake の分だけが返るので、見つからない番号は、少し待ってから取り直す。Portal がまだ送り直している途中の
+     こともある。
    - 応答に `X-Partial-Result: true` が付いたら、期間を分けて取り直す。
 5. **重複を除く:** `receiptNo` で除く。同じ受付が 2 回届いても、1 件として処理する。
 6. **詳細を得る:** 本文と申請者のメールアドレスは、Portal に `receiptNo` で照会する（Portal 側の API。この
@@ -234,8 +238,13 @@ grpcurl を送り手にして確かめた。Portal の BOS アダプタとワー
 |---|---|
 | 受付の Point に 2 件送り、`/telemetries/query` で `data` 付きで読み返す | 2 件とも読めた。`latest=true` は後の 1 件を返した |
 | `sbco:interval "0"` の Point の判定 | `NotMonitored`。Point のヘルスイベントは出ない。画面は「判定対象外」 |
+| 1 つの gateway id の下の、フロア用・テナント用の受付の Point に別々の通し番号で送る | 混ざらずに読めた |
+| 番号 1 → 3 → 2 の順に送る | `latest=true` は 3 のまま戻らない。期間指定では 1・2・3 がそろい、欠番を回収できる |
+| 同じ Point・番号・timestamp で送り直す | 書き出しの前は 2 件、書き出した後は 1 件 |
+| 所有しない gateway id、ツインに無い Point で送る | `accepted` は 0 |
+| `WatchLatest` で 3 つの受付の Point を同時に読む | gRPC-web で最初の値を 3 件とも受け取れた。変化の通知は未確認 |
 | 接続を張らない gateway id | `gateway_offline`（critical）が起票され、解消しない |
-| `Connect` を開いて `Hello` を送り、開いたままにした gateway id | 「接続中」になる（模擬の設備ゲートウェイの id で確認） |
+| `Connect` を開いて `Hello` を送り、開いたままにした gateway id | 「接続中」になり、開いていた `gateway_offline` は約 4 分で解消した |
 
 ## 9. 未決事項
 
