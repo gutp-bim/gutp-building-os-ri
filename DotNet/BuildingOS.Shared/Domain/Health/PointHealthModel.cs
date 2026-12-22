@@ -15,7 +15,7 @@ public enum FreshnessStatus
     Missing,
     Unknown,
 
-    /// <summary>#635: 判定対象外（リリース点・<c>bos:reportsTelemetry false</c>）。欠測ではない。</summary>
+    /// <summary>#635 / #720: 判定対象外（リリース点・<c>bos:reportsTelemetry false</c>・<c>sbco:interval</c> が <c>0</c> か <c>-</c>）。欠測ではない。</summary>
     NotMonitored,
 }
 

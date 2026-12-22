@@ -23,5 +23,7 @@ export function freshnessLabel(freshness: PointFreshness): string {
         : "鮮度切れ";
     case "missing":
       return "欠測";
+    case "notMonitored":
+      return "判定対象外";
   }
 }

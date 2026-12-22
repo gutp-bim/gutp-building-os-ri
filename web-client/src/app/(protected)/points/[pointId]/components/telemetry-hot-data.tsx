@@ -5,7 +5,10 @@ import {
   DEFAULT_STALE_THRESHOLD_SECONDS,
   classifyPointFreshness,
 } from "@/lib/telemetry/freshness";
-import { resolveStaleThresholdSeconds } from "@/lib/telemetry/freshness-threshold";
+import {
+  hasNoPeriodicInterval,
+  resolveStaleThresholdSeconds,
+} from "@/lib/telemetry/freshness-threshold";
 import type { TelemetryLatestSample } from "@/lib/telemetry/types";
 import { formatResolvedValue } from "@/lib/telemetry/value";
 import { resolveUnitLabel } from "@/lib/utils/helper/telemetry-helper";
@@ -73,7 +76,14 @@ export function TelemetryHotData({
   });
   const freshness = hotData?.t
     ? classifyPointFreshness(
-        [{ pointId: "", lastSeen: hotData.t }],
+        [
+          {
+            pointId: "",
+            lastSeen: hotData.t,
+            // #720: no periodic interval → shown as 判定対象外, never as stale.
+            notMonitored: hasNoPeriodicInterval(expectedIntervalSeconds),
+          },
+        ],
         new Date(),
         thresholdSeconds,
       )[0]

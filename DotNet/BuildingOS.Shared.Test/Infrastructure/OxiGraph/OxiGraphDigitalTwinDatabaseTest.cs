@@ -290,6 +290,41 @@ public class OxiGraphDigitalTwinDatabaseTest
         Assert.Equal("Room 201", points[0].TargetArea);
     }
 
+    [Theory]
+    // #720: "-" declares "no periodic interval" exactly like "0", so both read as 0.
+    [InlineData("-", 0f)]
+    [InlineData(" - ", 0f)]
+    [InlineData("0", 0f)]
+    [InlineData("60", 60f)]
+    [InlineData("2.5", 2.5f)]
+    // Not a number and not "-": undeclared, as before.
+    [InlineData("n/a", null)]
+    [InlineData("", null)]
+    public void ParseInterval(string literal, float? expected)
+    {
+        Assert.Equal(expected, OxiGraphDigitalTwinDatabase.ParseInterval(literal));
+    }
+
+    [Fact]
+    public async Task ListPoints_ReadsADashInterval_AsZero()
+    {
+        var db = BuildDb(@"{
+  ""results"": { ""bindings"": [
+    { ""ptDt"": {""type"":""uri"",""value"":""urn:dtid:sp""},
+      ""ptId"": {""type"":""literal"",""value"":""P-SP""},
+      ""ptName"": {""type"":""literal"",""value"":""setpoint""},
+      ""ptInterval"": {""type"":""literal"",""value"":""-""} },
+    { ""ptDt"": {""type"":""uri"",""value"":""urn:dtid:none""},
+      ""ptId"": {""type"":""literal"",""value"":""P-NONE""},
+      ""ptName"": {""type"":""literal"",""value"":""undeclared""} }
+  ]}}");
+
+        var points = (await db.ListPoints("urn:dtid:dev4")).ToDictionary(p => p.Id);
+
+        Assert.Equal(0f, points["P-SP"].Interval);
+        Assert.Null(points["P-NONE"].Interval);
+    }
+
     [Fact]
     public async Task ListPoints_MapsTheTelemetryExpectation()
     {

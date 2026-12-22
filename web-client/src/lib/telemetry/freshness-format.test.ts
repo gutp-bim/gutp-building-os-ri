@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatAge, freshnessLabel } from "./freshness-format";
 import type { PointFreshness } from "./freshness";
+import { formatAge, freshnessLabel } from "./freshness-format";
 
 describe("formatAge", () => {
   it("renders sub-minute ages in seconds", () => {
@@ -27,9 +27,21 @@ describe("formatAge", () => {
 });
 
 describe("freshnessLabel", () => {
-  const fresh: PointFreshness = { pointId: "P", status: "fresh", ageSeconds: 10 };
-  const stale: PointFreshness = { pointId: "P", status: "stale", ageSeconds: 900 };
-  const missing: PointFreshness = { pointId: "P", status: "missing", ageSeconds: null };
+  const fresh: PointFreshness = {
+    pointId: "P",
+    status: "fresh",
+    ageSeconds: 10,
+  };
+  const stale: PointFreshness = {
+    pointId: "P",
+    status: "stale",
+    ageSeconds: 900,
+  };
+  const missing: PointFreshness = {
+    pointId: "P",
+    status: "missing",
+    ageSeconds: null,
+  };
 
   it("labels a fresh point simply as 最新", () => {
     expect(freshnessLabel(fresh)).toBe("最新");
@@ -44,8 +56,18 @@ describe("freshnessLabel", () => {
   });
 
   it("falls back to plain 鮮度切れ when a stale point has no age", () => {
-    expect(freshnessLabel({ pointId: "P", status: "stale", ageSeconds: null })).toBe(
-      "鮮度切れ",
-    );
+    expect(
+      freshnessLabel({ pointId: "P", status: "stale", ageSeconds: null }),
+    ).toBe("鮮度切れ");
+  });
+
+  it("labels a point data health does not judge (#720)", () => {
+    expect(
+      freshnessLabel({
+        pointId: "P",
+        status: "notMonitored",
+        ageSeconds: 3600,
+      }),
+    ).toBe("判定対象外");
   });
 });

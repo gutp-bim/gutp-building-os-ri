@@ -31,6 +31,7 @@ import {
   DEFAULT_STALE_THRESHOLD_SECONDS,
 } from "@/lib/telemetry/freshness";
 import { formatAge } from "@/lib/telemetry/freshness-format";
+import { hasNoPeriodicInterval } from "@/lib/telemetry/freshness-threshold";
 import {
   explainAlarm,
   explainStaleThreshold,
@@ -127,8 +128,10 @@ export function PointHealthPanel({
     staleThresholdSeconds,
     staleIntervalMultiplier,
   });
+  // #720: a point with no periodic interval is not judged (the server's data health decides the same).
+  const notMonitored = hasNoPeriodicInterval(expectedIntervalSeconds);
   const freshness = classifyPointFreshness(
-    [{ pointId: "", lastSeen: latest?.t ?? null }],
+    [{ pointId: "", lastSeen: latest?.t ?? null, notMonitored }],
     now,
     explanation.thresholdSeconds,
   )[0];
@@ -174,18 +177,22 @@ export function PointHealthPanel({
           label={<GlossaryTooltip term="期待更新周期" />}
           testId="health-expected-interval"
         >
-          {explanation.usesExpectedInterval && expectedIntervalSeconds
-            ? formatDurationJa(expectedIntervalSeconds)
-            : "未設定"}
+          {notMonitored
+            ? "周期なし"
+            : explanation.usesExpectedInterval && expectedIntervalSeconds
+              ? formatDurationJa(expectedIntervalSeconds)
+              : "未設定"}
         </Row>
         <Row
           label={<GlossaryTooltip term="鮮度判定" />}
           testId="health-threshold"
         >
           {/* 「超過」は実際に鮮度切れのときだけ添える。閾値の提示自体は常に出す。 */}
-          {freshness.status === "stale"
-            ? `${explanation.text} を超過`
-            : explanation.text}
+          {notMonitored
+            ? "判定対象外（interval が 0 か -）"
+            : freshness.status === "stale"
+              ? `${explanation.text} を超過`
+              : explanation.text}
         </Row>
         {alarmText && (
           <Row label="値異常" testId="health-alarm">

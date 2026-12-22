@@ -56,7 +56,13 @@ export function activeAlarms(
 ): PointAlarm[] {
   const notFresh = new Set(
     freshness
-      .filter((f) => f.status === "stale" || f.status === "missing")
+      // #720: a point data health does not judge raises no value alarm either (the server's ledger gives it none).
+      .filter(
+        (f) =>
+          f.status === "stale" ||
+          f.status === "missing" ||
+          f.status === "notMonitored",
+      )
       .map((f) => f.pointId),
   );
   return alarms.filter((a) => !notFresh.has(a.pointId));
@@ -90,7 +96,8 @@ export function buildAttentionList(
   const worst = new Map<string, AttentionItem>();
   const consider = (item: AttentionItem) => {
     const prev = worst.get(item.pointId);
-    if (!prev || RANK[item.status] < RANK[prev.status]) worst.set(item.pointId, item);
+    if (!prev || RANK[item.status] < RANK[prev.status])
+      worst.set(item.pointId, item);
   };
 
   for (const a of alarms) {
@@ -117,7 +124,8 @@ export function buildAttentionList(
   return [...worst.values()].sort((a, b) => {
     if (a.status !== b.status) return RANK[a.status] - RANK[b.status];
     // stale: oldest (largest age) first; nulls last. others: by name.
-    if (a.status === "stale") return (b.ageSeconds ?? -1) - (a.ageSeconds ?? -1);
+    if (a.status === "stale")
+      return (b.ageSeconds ?? -1) - (a.ageSeconds ?? -1);
     return a.name.localeCompare(b.name);
   });
 }

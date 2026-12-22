@@ -3402,7 +3402,7 @@ paths:
             default: 0
         - name: includeUnmonitored
           in: query
-          description: '判定対象外の Point（#635: リリース点・`bos:reportsTelemetry false`）も含めるか。既定 false。`healthStatus=NotMonitored` を指定したときも含まれる'
+          description: '判定対象外の Point（#635 / #720: リリース点・`bos:reportsTelemetry false`・`sbco:interval` が `0` か `-`）も含めるか。既定 false。`healthStatus=NotMonitored` を指定したときも含まれる'
           schema:
             type: boolean
             default: false
@@ -4839,6 +4839,7 @@ components:
       enum:
         - ReleasePoint
         - DeclaredNoTelemetry
+        - NoPeriodicInterval
       type: string
     OidcClientDetail:
       type: object
@@ -5299,7 +5300,7 @@ components:
           type: integer
           format: int32
       additionalProperties: false
-      description: "データ健全性の軸別集計。`Suppressed` な警報は警報件数に数えない。`TotalPoints` 以下の件数は\n判定対象の Point だけを数え、判定対象外（#635: リリース点・`bos:reportsTelemetry false`）は\n`NotMonitored` に別に数える。"
+      description: "データ健全性の軸別集計。`Suppressed` な警報は警報件数に数えない。`TotalPoints` 以下の件数は\n判定対象の Point だけを数え、判定対象外（#635 / #720: リリース点・`bos:reportsTelemetry false`・`sbco:interval` が `0` か `-`）は\n`NotMonitored` に別に数える。"
     PointLastSeenIndexState:
       enum:
         - Warming

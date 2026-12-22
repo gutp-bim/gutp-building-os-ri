@@ -42,6 +42,19 @@ export type ExpectedIntervalSources = {
   gateway?: number | null;
 };
 
+/**
+ * #720: a point whose own `sbco:interval` is `0` — the twin's `"0"` or `"-"`, both read as 0 by the API — has
+ * no periodic interval: it reports only when something happens (a command / setpoint the gateway does not poll,
+ * an event-type point such as a tenant inquiry intake). Data health does not judge it (the server's
+ * `PointMonitoringPolicy` decides the same), so a quiet period is never shown as stale. Undeclared (`null`) and
+ * every other unusable value (negative, non-finite) are not this: they fall back to the default threshold.
+ */
+export function hasNoPeriodicInterval(
+  pointInterval: number | null | undefined,
+): boolean {
+  return pointInterval === 0;
+}
+
 /** A usable expected interval is a finite, strictly-positive number of seconds. */
 function isUsableInterval(v: number | null | undefined): v is number {
   return typeof v === "number" && Number.isFinite(v) && v > 0;
@@ -55,6 +68,9 @@ function isUsableInterval(v: number | null | undefined): v is number {
 export function resolveExpectedIntervalSeconds(
   sources: ExpectedIntervalSources,
 ): number | null {
+  // #720: an explicit "no periodic interval" on the point is final — it never falls back to a device /
+  // gateway interval (the server decides such a point before resolving any threshold).
+  if (hasNoPeriodicInterval(sources.point)) return null;
   for (const tier of [sources.point, sources.device, sources.gateway]) {
     if (isUsableInterval(tier)) return tier;
   }

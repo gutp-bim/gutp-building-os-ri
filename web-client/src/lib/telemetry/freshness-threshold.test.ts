@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_STALE_INTERVAL_MULTIPLIER,
+  hasNoPeriodicInterval,
   resolveExpectedIntervalSeconds,
   resolveStaleThresholdSeconds,
 } from "./freshness-threshold";
@@ -91,5 +92,28 @@ describe("resolveStaleThresholdSeconds", () => {
 
   it("exposes the default multiplier constant (3), mirroring the registry default", () => {
     expect(DEFAULT_STALE_INTERVAL_MULTIPLIER).toBe(3);
+  });
+});
+
+describe("hasNoPeriodicInterval (#720)", () => {
+  it('is true only for an explicit 0 (the twin\'s "0" or "-")', () => {
+    expect(hasNoPeriodicInterval(0)).toBe(true);
+    expect(hasNoPeriodicInterval(-0)).toBe(true);
+  });
+
+  it("is false for undeclared and every other unusable value — those keep the default threshold", () => {
+    for (const v of [null, undefined, -1, Number.NaN, 60]) {
+      expect(hasNoPeriodicInterval(v)).toBe(false);
+    }
+  });
+
+  it("stops the expected-interval resolution at the point — no device / gateway fallback", () => {
+    expect(
+      resolveExpectedIntervalSeconds({ point: 0, device: 120, gateway: 300 }),
+    ).toBeNull();
+    // An unusable non-zero point value still falls through, as before.
+    expect(resolveExpectedIntervalSeconds({ point: -1, device: 120 })).toBe(
+      120,
+    );
   });
 });

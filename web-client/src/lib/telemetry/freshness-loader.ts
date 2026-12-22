@@ -3,11 +3,16 @@ import {
   type PointFreshness,
   type PointLastSeen,
 } from "./freshness";
-import { resolveStaleThresholdSeconds } from "./freshness-threshold";
+import {
+  hasNoPeriodicInterval,
+  resolveStaleThresholdSeconds,
+} from "./freshness-threshold";
 import { latestTelemetryBatch } from "./repository";
 
 /** Fetches the latest-sample timestamps for many points at once. Injectable so the loader is testable offline. */
-export type LatestBatchFetcher = (pointIds: string[]) => Promise<PointLastSeen[]>;
+export type LatestBatchFetcher = (
+  pointIds: string[],
+) => Promise<PointLastSeen[]>;
 
 export type LoadPointsFreshnessOptions = {
   now: Date;
@@ -59,6 +64,7 @@ export async function loadPointsFreshness(
   const lastSeen: PointLastSeen[] = pointIds.map((pointId) => ({
     pointId,
     lastSeen: seen.get(pointId) ?? null,
+    notMonitored: hasNoPeriodicInterval(expectedIntervalSeconds?.get(pointId)),
     thresholdSeconds: expectedIntervalSeconds
       ? resolveStaleThresholdSeconds({
           expected: { point: expectedIntervalSeconds.get(pointId) },
