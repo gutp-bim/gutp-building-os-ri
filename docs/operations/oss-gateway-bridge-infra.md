@@ -33,9 +33,15 @@ handled by NATS. Choosing Traefik keeps the bridge consistent with the deployed 
 - Client auth: Traefik `TLSOption` with `clientAuth.clientAuthType: RequireAndVerifyClientCert` and
   the client CA in `clientCaSecretName`. Only BOWS clients presenting a cert signed by that CA connect.
 - BOWS client certs are issued/rotated out-of-band (or by cert-manager) and provisioned to the edge.
+- **Egress identity binding**: `ingress.mtls.requireGatewayIdentity: true` attaches `passTLSClientCert` and sets
+  `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY=true`, so a `Hello` is refused unless its `gateway_id` equals the client
+  certificate's CN. Without it any certified gateway can take over another gateway's stream and its commands.
+- **Long-lived streams**: Traefik v3 cuts a stream after 60 s by default (`respondingTimeouts.readTimeout`). Use a
+  dedicated entryPoint with `readTimeout: 0` and point `ingress.entryPoint` at it — see
+  [oss-gateway-security-ops.md](oss-gateway-security-ops.md) §2.
 - **Telemetry ingress identity binding (#296)**: for the ConnectorWorker `GatewayIngress` route, add a
-  Traefik `passTLSClientCert` middleware that injects the verified cert subject (SAN/CN) as the trusted
-  header `X-Gateway-Id` (matching `GRPC_INGRESS_GATEWAY_ID_HEADER`), and set
+  Traefik `passTLSClientCert` middleware (`info.subject.commonName` only), set
+  `GRPC_INGRESS_GATEWAY_ID_HEADER=X-Forwarded-Tls-Client-Cert-Info`, and set
   `GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true` on the worker so a frame's `gateway_id` must match it.
   The header MUST be stripped on every untrusted path and the route reachable only via this mTLS
   ingress. The app-side check is unit-tested; the on-cluster `passTLSClientCert`→header wiring for this

@@ -1,3 +1,4 @@
+using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.ConnectorWorker.Connectors;
 using BuildingOS.ConnectorWorker.Protos;
 using BuildingOS.IntegrationTest.Collections;
@@ -37,7 +38,7 @@ public class IngressPublishWindowTest(NatsFixture fixture) : IntegrationTestBase
         var cache = new Mock<IPointMetadataCache>();
         cache.Setup(c => c.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns<string, CancellationToken>((id, _) => Task.FromResult<PointMetadata?>(new PointMetadata(id, "bldg-1", "Temp", "DEV001", "GW-625")));
-        return new GatewayIngressService(bus, cache.Object, new IngressIdentityOptions(), new IngressHierarchyOptions(),
+        return new GatewayIngressService(bus, cache.Object, new GatewayIdentityOptions(), new IngressHierarchyOptions(),
             NullLogger<GatewayIngressService>.Instance, publish: new IngressPublishOptions { Window = window });
     }
 

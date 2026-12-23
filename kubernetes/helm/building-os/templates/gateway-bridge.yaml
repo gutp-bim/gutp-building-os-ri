@@ -39,6 +39,13 @@ spec:
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}
+            {{- if .Values.gatewayBridge.ingress.mtls.requireGatewayIdentity }}
+            {{- if not (and .Values.gatewayBridge.ingress.enabled .Values.gatewayBridge.ingress.mtls.enabled) }}{{ fail "gatewayBridge.ingress.mtls.requireGatewayIdentity requires gatewayBridge.ingress.enabled and gatewayBridge.ingress.mtls.enabled (no gateway could connect)" }}{{ end }}
+            - name: GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY
+              value: "true"
+            - name: GRPC_EGRESS_GATEWAY_ID_HEADER
+              value: X-Forwarded-Tls-Client-Cert-Info
+            {{- end }}
           # gRPC is h2c-only on this port, so use a TCP probe rather than httpGet (HTTP/1.1).
           livenessProbe:
             tcpSocket:
@@ -110,10 +117,14 @@ metadata:
     {{- include "building-os.labels" . | nindent 4 }}
 spec:
   entryPoints:
-    - websecure
+    - {{ .Values.gatewayBridge.ingress.entryPoint | default "websecure" }}
   routes:
     - match: "Host(`{{ .Values.gatewayBridge.ingress.host }}`)"
       kind: Rule
+      {{- if .Values.gatewayBridge.ingress.mtls.requireGatewayIdentity }}
+      middlewares:
+        - name: gateway-bridge-client-cn
+      {{- end }}
       services:
         - name: gateway-bridge
           port: {{ .Values.gatewayBridge.service.port }}
@@ -142,6 +153,21 @@ spec:
     secretNames:
       - {{ .Values.gatewayBridge.ingress.mtls.clientCaSecretName }}
     clientAuthType: RequireAndVerifyClientCert
+{{- if .Values.gatewayBridge.ingress.mtls.requireGatewayIdentity }}
+---
+# CN of the verified client certificate → X-Forwarded-Tls-Client-Cert-Info (always overwritten here).
+# Only commonName: the bridge refuses any other shape.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: gateway-bridge-client-cn
+  namespace: {{ .Values.global.namespace }}
+spec:
+  passTLSClientCert:
+    info:
+      subject:
+        commonName: true
+{{- end }}
 {{- if .Values.gatewayBridge.ingress.mtls.certManager.enabled }}
 ---
 # cert-manager server certificate for the gRPC ingress host.

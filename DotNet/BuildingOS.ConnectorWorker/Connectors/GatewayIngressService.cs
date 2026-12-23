@@ -1,3 +1,4 @@
+using BuildingOS.Shared.Infrastructure.Gateway;
 using System.Globalization;
 using BuildingOS.ConnectorWorker.Protos;
 using BuildingOS.Shared.Entities;
@@ -29,7 +30,7 @@ namespace BuildingOS.ConnectorWorker.Connectors;
 public sealed class GatewayIngressService(
     IIngressTelemetryBus bus,
     IPointMetadataCache metadataCache,
-    IngressIdentityOptions identity,
+    GatewayIdentityOptions identity,
     IngressHierarchyOptions hierarchy,
     ILogger<GatewayIngressService> logger,
     RunContextVerifier? runContext = null,
@@ -58,29 +59,14 @@ public sealed class GatewayIngressService(
     }
 
     /// <summary>
-    /// Reads the ingress-verified gateway id from the trusted header, or null when absent/blank.
-    /// gRPC normalises metadata keys to lower-case, so the match is case-insensitive and binary
-    /// entries are ignored. Pure over <see cref="Metadata"/> so it is unit-tested without a live call.
-    ///
-    /// Fails closed on ambiguity: if more than one distinct non-blank value is present (a duplicate
-    /// trusted header — e.g. an ingress that appends instead of strip+set, or a client smuggling its
-    /// own header), returns null so the frame is rejected rather than trusting a first-wins value.
+    /// Reads the ingress-verified gateway id from the trusted header, or null when absent, blank or
+    /// ambiguous (<see cref="TrustedGatewayIdentity"/>). gRPC normalises metadata keys to lower-case, so the
+    /// match is case-insensitive; binary entries are ignored.
     /// </summary>
     internal static string? ResolveTrustedGatewayId(Metadata headers, string headerName)
-    {
-        string? found = null;
-        foreach (var entry in headers)
-        {
-            if (entry.IsBinary || !string.Equals(entry.Key, headerName, StringComparison.OrdinalIgnoreCase))
-                continue;
-            var value = entry.Value?.Trim();
-            if (string.IsNullOrEmpty(value)) continue;
-            if (found is not null && !string.Equals(found, value, StringComparison.Ordinal))
-                return null; // ambiguous trusted identity → fail closed
-            found = value;
-        }
-        return found;
-    }
+        => TrustedGatewayIdentity.Resolve(
+            headers.Where(e => !e.IsBinary && string.Equals(e.Key, headerName, StringComparison.OrdinalIgnoreCase)).Select(e => e.Value),
+            headerName);
 
     /// <summary>
     /// Transport-agnostic core (testable without a live gRPC channel / NATS / OxiGraph).
@@ -246,10 +232,10 @@ public sealed class GatewayIngressService(
 
         // Identity binding (#296): reject a frame whose claimed gateway_id does not match the
         // ingress-verified identity. Checked before the twin lookup so spoofed frames cost nothing.
-        var decision = IngressIdentityPolicy.Check(identity.Enforce, trustedGatewayId, frame.GatewayId);
-        if (decision != IngressIdentityDecision.Allow)
+        var decision = GatewayIdentityPolicy.Check(identity.Enforce, trustedGatewayId, frame.GatewayId);
+        if (decision != GatewayIdentityDecision.Allow)
         {
-            var reason = decision == IngressIdentityDecision.RejectMissingIdentity
+            var reason = decision == GatewayIdentityDecision.RejectMissingIdentity
                 ? "identity_missing"
                 : "identity_mismatch";
             logger.LogWarning(

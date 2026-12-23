@@ -47,6 +47,8 @@ epoch-guarded so the superseded stream's late cleanup cannot evict the newer con
 | `GRPC_PORT` | gRPC (HTTP/2 h2c) listen port; TLS/mTLS terminates at Envoy (see #161) | `8080` |
 | `GRPC_KEEPALIVE_PING_DELAY_SEC` | HTTP/2 keepalive ping delay (idle before a ping); must be > 0, else default | `20` |
 | `GRPC_KEEPALIVE_PING_TIMEOUT_SEC` | HTTP/2 keepalive ping ack timeout before closing the connection; must be > 0, else default | `10` |
+| `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY` | Refuse a `Hello` (`PERMISSION_DENIED`) whose `gateway_id` differs from the identity the mTLS ingress verified. Set `true` in production: otherwise any certified gateway can supersede another one and receive its commands. Behind Traefik also set the header below, or the check trusts a client-sent `X-Gateway-Id`. Logged at startup | `false` |
+| `GRPC_EGRESS_GATEWAY_ID_HEADER` | Trusted header with that identity. `X-Forwarded-Tls-Client-Cert-Info` reads the CN from Traefik's `passTLSClientCert`; any other name holds the id itself | `X-Gateway-Id` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP endpoint (traces+metrics+logs). No-op when unset. | — |
 | `OTEL_SERVICE_NAME` | OTLP `service.name` | `building-os-gateway-bridge` |
 

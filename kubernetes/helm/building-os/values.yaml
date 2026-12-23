@@ -132,9 +132,16 @@ gatewayBridge:
   ingress:
     enabled: false
     host: gateway-bridge.example.com
+    # Traefik v3 cuts a stream after 60 s by default. Use an entryPoint with respondingTimeouts.readTimeout: 0
+    # for gateways (docs/operations/oss-gateway-security-ops.md §2).
+    entryPoint: websecure
     tlsSecretName: gateway-bridge-tls
     mtls:
       enabled: false
+      # Bind the gateway_id a peer claims to its client certificate (CN = gateway_id): attaches Traefik's
+      # passTLSClientCert and sets GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY. Requires enabled: true. Off by
+      # default because gateways whose certificate CN is not their gateway_id would be refused.
+      requireGatewayIdentity: false
       serverSecretName: gateway-bridge-server-tls
       clientCaSecretName: gateway-bridge-client-ca
       certManager:
@@ -153,8 +160,8 @@ ingress:
     secretName: building-os-tls
   # #521: trusted gateway identity header, stripped on EVERY route of this (non-mTLS) IngressRoute
   # by the `strip-gateway-id` Middleware. Only the mTLS ingress may set it (from the client cert).
-  # Must match the API Server resolver (GatewayIdentityDefaults.TrustedHeaderName) and the
-  # ConnectorWorker GRPC_INGRESS_GATEWAY_ID_HEADER — change all of them together.
+  # Keep X-Gateway-Id: it is the only header the API Server resolver reads
+  # (GatewayIdentityDefaults.TrustedHeaderName). Independent of GRPC_{INGRESS,EGRESS}_GATEWAY_ID_HEADER.
   gatewayIdHeader: X-Gateway-Id
   routes:
     # API Server at /api

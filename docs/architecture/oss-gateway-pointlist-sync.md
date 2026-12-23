@@ -218,8 +218,8 @@ Gateway単位のフルPoint List（`GatewayPointEntry[]`のJSON）を事前計�
   `<release>-api-server-strip-gateway-id` を付与する。
 - どちらも Traefik の `headers.customRequestHeaders` で値を `""` にする（Traefik は空値のリクエスト
   ヘッダを削除する）。ヘッダ名は `ingress.gatewayIdHeader`（既定 `X-Gateway-Id`）。API Server の
-  resolver（`GatewayIdentityDefaults.TrustedHeaderName`）と ConnectorWorker の
-  `GRPC_INGRESS_GATEWAY_ID_HEADER` と**揃える**こと。
+  resolver（`GatewayIdentityDefaults.TrustedHeaderName`、変更不可）と一致させる必要があるので、**変えないこと**。
+  gRPC 側の `GRPC_{INGRESS,EGRESS}_GATEWAY_ID_HEADER` とは独立。
 - 除去は無効化できない。gateway 向けの経路は、`passTLSClientCert` でヘッダを注入する**別の mTLS
   IngressRoute** に置く（下の設定例）。一般ルートの Middleware を外して回避しないこと。
 - チャートの外で Ingress / IngressRoute / 別の L7 プロキシを足す場合も同じ除去が必須。
@@ -246,6 +246,7 @@ spec:
   passTLSClientCert:
     info:
       subject: { commonName: true }
+# 注意: これだけでは pointlist は守れない。クライアントが送った X-Gateway-Id は除去されず、そのまま ApiServer に届く。
 # passTLSClientCert は X-Forwarded-Tls-Client-Cert-Info を付与する。CN→X-Gateway-Id への単純化は
 # 軽量プラグイン/サイドカー、または CN をそのまま gateway_id とする運用で対応（要 infra レビュー）。
 ```
