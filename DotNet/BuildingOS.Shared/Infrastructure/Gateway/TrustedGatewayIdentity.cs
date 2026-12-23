@@ -48,13 +48,17 @@ public static partial class TrustedGatewayIdentity
     /// URL-encoded <c>Subject="CN=GW001"</c>; a client that sends its chain adds one <c>,Subject="CN=…"</c> per
     /// intermediate. Only the first entry is the client's own certificate. The whole value must have this shape,
     /// so a leaf without a CN (an empty first entry) is never confused with the CA that issued it.
+    ///
+    /// Traefik escapes the whole value, so an unescaped comma means that the server folded several headers into
+    /// one value (as gRPC does): the ambiguous case, which must not be read as a certificate chain.
     /// </summary>
     private static string? CommonNameOfClientCertificate(string value)
     {
+        if (value.Contains(',')) return null;
         var match = CertInfo().Match(WebUtility.UrlDecode(value));
         return match.Success ? match.Groups[1].Value : null;
     }
 
-    [GeneratedRegex("^Subject=\"CN=([^\",;]+)\"(?:,(?:Subject=\"CN=[^\",;]*\")?)*\\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^Subject=\"CN=([^\",;]+)\"(?:,(?:Subject=\"CN=[^\"]*\")?)*\\z", RegexOptions.CultureInvariant)]
     private static partial Regex CertInfo();
 }

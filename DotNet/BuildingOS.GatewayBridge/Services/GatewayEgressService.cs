@@ -50,6 +50,11 @@ public sealed class GatewayEgressService(
 
         var gatewayId = first.Hello.GatewayId;
 
+        // The id becomes a token of the NATS subjects subscribed below: a wildcard would receive the control
+        // commands of every gateway.
+        if (gatewayId.Any(c => c is '*' or '>' || char.IsWhiteSpace(c) || char.IsControl(c)))
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "gateway_id must not contain wildcards or whitespace"));
+
         // Before Register: a refused peer must not supersede the real gateway's stream.
         if (identity is { Enforce: true })
         {

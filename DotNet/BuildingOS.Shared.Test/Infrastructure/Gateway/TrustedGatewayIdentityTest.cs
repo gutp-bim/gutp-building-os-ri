@@ -14,6 +14,7 @@ public class TrustedGatewayIdentityTest
     // The client's own certificate comes first; the rest is its chain.
     [InlineData("Subject=\"CN=GW001\",Subject=\"CN=gateway-client-ca\"", "GW001")]
     [InlineData("Subject=\"CN=GW001\",", "GW001")]
+    [InlineData("Subject=\"CN=GW001\",Subject=\"CN=Acme, Inc.; Gateway CA\"", "GW001")]
     // A leaf without a CN must not take the identity of its issuer.
     [InlineData(",Subject=\"CN=GW001\"", null)]
     // Not the shape of info.subject.commonName alone: refuse rather than guess.
@@ -34,6 +35,8 @@ public class TrustedGatewayIdentityTest
         Assert.Equal("GW001", TrustedGatewayIdentity.Resolve([gw1, gw1], Traefik.ToLowerInvariant()));
         Assert.Null(TrustedGatewayIdentity.Resolve([gw1, "Subject%3D%22CN%3DGW002%22"], Traefik));
         Assert.Null(TrustedGatewayIdentity.Resolve([gw1, "garbage"], Traefik));
+        // Folded into one value by the server: not a chain (Traefik escapes its own commas).
+        Assert.Null(TrustedGatewayIdentity.Resolve([gw1 + ",Subject%3D%22CN%3DGW002%22"], Traefik));
         Assert.Null(TrustedGatewayIdentity.Resolve([], Traefik));
     }
 

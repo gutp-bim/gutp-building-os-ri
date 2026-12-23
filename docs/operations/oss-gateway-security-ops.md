@@ -16,11 +16,12 @@
 
 | 経路 | サービス | 認証 | 束縛 |
 |---|---|---|---|
-| テレメトリ ingress | ConnectorWorker `GatewayIngress`（gRPC :5051） | mTLS（client CA）→ 信頼ヘッダ | `frame.gateway_id == X-Gateway-Id`（#296, enforce 切替） |
+| テレメトリ ingress | ConnectorWorker `GatewayIngress`（gRPC :5051） | mTLS（client CA）→ 信頼ヘッダ | `frame.gateway_id == 信頼ヘッダの gateway id`（#296, enforce 切替） |
 | 制御 egress | GatewayBridge `GatewayEgress`（gRPC :5052） | mTLS（client CA）→ 信頼ヘッダ | `Hello.gateway_id == 証明書の CN`（enforce 切替） |
 | point list 同期 | ApiServer `GET /gateways/{id}/pointlist` | mTLS → 信頼ヘッダ | `header X-Gateway-Id == path {id}`（#224） |
 
-3 経路すべてが **同一のクライアント CA と同一の信頼ヘッダ（`X-Gateway-Id`）** を共有します。証明書 1 枚で
+3 経路すべてが **同一のクライアント CA** を共有します。信頼ヘッダは、gRPC の 2 経路では設定で選べ（§2）、
+pointlist は `X-Gateway-Id` に固定です。証明書 1 枚で
 3 経路を同時に運用できるよう、**CN（または SAN）= `gateway_id`** を発行ポリシーの原則にします。
 
 ---
@@ -83,7 +84,9 @@ ConnectorWorker GatewayIngress                                ApiServer /gateway
   → frame.gateway_id == X-Gateway-Id（不一致は skip+meter）     → 不一致かつ非 admin は 403
 ```
 
-- ヘッダ名は両経路とも `X-Gateway-Id`（変更時は ingress / `GRPC_INGRESS_GATEWAY_ID_HEADER` / #224 設定を**揃える**）。
+- 上の図は既定の `X-Gateway-Id` を使う形。Traefik の標準機能だけで gRPC の 2 経路を照合するときは、下のとおり別のヘッダを使う。
+- **一般ルートで除去するヘッダ（Helm の `ingress.gatewayIdHeader`）は `X-Gateway-Id` のままにする。** ApiServer が読むのは
+  このヘッダだけなので、gRPC 側の設定に合わせて変えると、誰でも他の gateway の point list を読めるようになる。
 - 制御 egress は `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY=true` で `Hello` の `gateway_id` を照合し、合わなければ
   `PERMISSION_DENIED` で断る。照合しないと、信頼する CA の証明書を持つ別のゲートウェイが他の gateway id を名乗り、
   本物の接続を閉じさせて、その機器制御の指令を受け取れる。
@@ -92,7 +95,8 @@ ConnectorWorker GatewayIngress                                ApiServer /gateway
     gateway id とする。プラグインは要らない。`info.subject.commonName` だけを有効にすること（ほかの項目を足すと、
     形が合わず全て拒否になる）。
   - それ以外（既定 `X-Gateway-Id`）: 値がそのまま gateway id。nginx・Envoy など、CN だけをヘッダに入れられる前段用。
-- ApiServer の pointlist は `X-Gateway-Id` だけを読む。Traefik で使うには CN からの変換が別に要る
+- ApiServer の pointlist は `X-Gateway-Id` だけを読む。`passTLSClientCert` はこのヘッダを**付けも消しもしない**ので、
+  Traefik で使うには、クライアントが送った値の除去と CN からの変換が別に要る
   （[oss-gateway-pointlist-sync.md](../architecture/oss-gateway-pointlist-sync.md)）。
 
 ### Traefik 設定例（ingress 共通）
@@ -142,8 +146,9 @@ spec:
     options: { name: gateway-mtls, namespace: building-os }
 ```
 
-このミドルウェアは、照合を有効にする**すべてのゲートウェイ向けルート**に付ける。Traefik は同名のヘッダを上書きするので、
-クライアントが送った値は残らない。CN の無い証明書ではヘッダの形が崩れ、拒否になる。
+このミドルウェアは、照合を有効にする **gRPC の 2 ルート**に付ける。Traefik は `X-Forwarded-Tls-Client-Cert-Info` を
+上書きするので、クライアントが送った値は残らない。**`X-Gateway-Id` は上書きされない**ので、このミドルウェアだけで pointlist の
+ルートを守ることはできない。CN の無い証明書ではヘッダの形が崩れ、拒否になる。
 
 #### 長い接続と `readTimeout`（必須）
 
@@ -183,18 +188,18 @@ Kubernetes の CRD での動作は未確認。
 
 ## 3. 信頼境界（必須・最重要）
 
-`X-Gateway-Id` は**信頼ヘッダ**。安全性は次に全面的に依存する:
+`X-Gateway-Id`（gRPC の 2 経路では設定した信頼ヘッダ）の安全性は、次に全面的に依存する:
 
 1. 当該ルートは **mTLS を強制する ingress 経由のみ**到達可能にする（`GRPC_INGRESS_PORT` / egress :5052 /
    ApiServer を ingress を介さず直接公開しない）。
-2. ingress は**クライアント証明書から** `X-Gateway-Id` を設定し、**外部から来た同名ヘッダは必ず除去**する
+2. ingress は**クライアント証明書から**信頼ヘッダを設定し、**外部から来た同名ヘッダは必ず除去**する
    （ヘッダ・スプーフィング防止）。
 3. ingress テレメトリは `GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true` で束縛を有効化。重複・異値の信頼ヘッダは
    **fail-closed**（拒否）で扱われる（[#296](https://github.com/takashikasuya/gutp-building-os-oss/issues/296)）。
 4. 制御 egress は `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY=true` で束縛を有効化する（既定は無効）。
 5. 起動ログで ingress・egress の `identity-binding=enforced/off` を確認する（「listener up なのに enforcement off」検知）。
 
-> 失敗モード: ②を怠ると、攻撃者が自分で `X-Gateway-Id` を送って他 GW になりすませる。①を怠ると mTLS を
+> 失敗モード: ②を怠ると、攻撃者が自分で信頼ヘッダを送って他 GW になりすませる。①を怠ると mTLS を
 > バイパスして h2c リスナーへ直接到達できる。**①②は本機能の前提条件**であり、コードだけでは担保できない。
 
 ---
@@ -232,7 +237,10 @@ mTLS の失効は「もう接続させない」を**速く・確実に**反映�
 本番でいきなり `enforce=true` にすると、ヘッダ注入の配線ミスで**全フレーム拒否**になり得る。段階導入する:
 
 1. **OFF**（既定）で ingress を起動し、テレメトリが流れることを確認。
-2. ingress に mTLS + `passTLSClientCert` を適用し、`X-Gateway-Id` が注入されることをログ/メトリクスで確認
+2. ingress に mTLS と信頼ヘッダの設定を適用し、ヘッダが注入されることをログ/メトリクスで確認。**Traefik の
+   `passTLSClientCert` を使うなら、`GRPC_INGRESS_GATEWAY_ID_HEADER`・`GRPC_EGRESS_GATEWAY_ID_HEADER` を
+   `X-Forwarded-Tls-Client-Cert-Info` にする。** 既定の `X-Gateway-Id` のまま 4・5 に進むと、正しいゲートウェイが拒否され、
+   しかもクライアントが自分で送った `X-Gateway-Id` が信頼される
    （この段階では束縛は効かない＝既存挙動）。
 3. メトリクス `building_os.ingress.messages{result}` を観察し、`identity_mismatch`/`identity_missing` が
    出ないこと（= ヘッダと `gateway_id` が一致）を確認。

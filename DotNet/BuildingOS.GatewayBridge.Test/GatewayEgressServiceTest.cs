@@ -7,7 +7,13 @@ using BuildingOS.GatewayBridge.Services;
 using BuildingOS.Shared.Domain;
 using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.Shared.Infrastructure.Oss;
+using Google.Protobuf;
 using Grpc.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace BuildingOS.GatewayBridge.Test;
@@ -125,6 +131,57 @@ public class GatewayEgressServiceTest
     [InlineData(true)]
     public async Task Connect_IdentityNotEnforced_AcceptsAnyHello(bool configured)
         => Assert.Null(await HelloAsync(new(), configured ? new GatewayIdentityOptions() : null, "gw-1", ("X-Gateway-Id", "gw-2")));
+
+    [Theory]
+    [InlineData("*")]
+    [InlineData(">")]
+    [InlineData("gw.*")]
+    [InlineData("gw 1")]
+    public async Task Connect_RejectsGatewayIdsThatAreNotALiteralSubject(string gatewayId)
+        => Assert.Equal(StatusCode.InvalidArgument, await HelloAsync(new(), null, gatewayId));
+
+    /// <summary>Through a real gRPC server, which folds repeated headers into one metadata value.</summary>
+    [Theory]
+    [InlineData("0", "gw-1")]
+    [InlineData("7", "gw-2")]
+    [InlineData("7", "gw-1", "gw-2")]
+    [InlineData("7", "gw-2", "gw-1")]
+    public async Task Connect_OverHttp2_RefusesRepeatedCertificateHeaders(string expectedStatus, params string[] certifiedNames)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => o.Listen(System.Net.IPAddress.Loopback, 0, l => l.Protocols = HttpProtocols.Http2));
+        builder.Services.AddSingleton<IEgressCommandBus, FakeEgressCommandBus>();
+        builder.Services.AddSingleton<GatewayConnectionRegistry>();
+        builder.Services.AddSingleton(new GatewayIdentityOptions { Enforce = true, HeaderName = TrustedGatewayIdentity.TraefikCertInfoHeader });
+        builder.Services.AddGrpc();
+        await using var app = builder.Build();
+        // As Kestrel presents repeated header lines. HttpClient cannot send them: it folds them itself.
+        app.Use((context, next) =>
+        {
+            context.Request.Headers[TrustedGatewayIdentity.TraefikCertInfoHeader] =
+                certifiedNames.Select(name => $"Subject%3D%22CN%3D{name}%22").ToArray();
+            return next(context);
+        });
+        app.MapGrpcService<GatewayEgressService>();
+        await app.StartAsync();
+
+        var message = new EgressUp { Hello = new Hello { GatewayId = "gw-1" } }.ToByteArray();
+        using var client = new HttpClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, app.Urls.Single() + "/gatewaybridge.GatewayEgress/Connect")
+        {
+            Version = System.Net.HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Content = new ByteArrayContent([0, 0, 0, 0, (byte)message.Length, .. message]),
+        };
+        request.Content.Headers.ContentType = new("application/grpc");
+        request.Headers.TryAddWithoutValidation("te", "trailers");
+
+        using var response = await client.SendAsync(request);
+        await response.Content.ReadAsByteArrayAsync();
+        var status = response.TrailingHeaders.TryGetValues("grpc-status", out var trailer) ? trailer : response.Headers.GetValues("grpc-status");
+        Assert.Equal(expectedStatus, status.Single());
+    }
 
     [Fact]
     public async Task Connect_RefusedImpersonator_DoesNotSupersedeTheRealGateway()
