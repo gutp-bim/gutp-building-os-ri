@@ -33,6 +33,11 @@ public sealed class GatewayEgressService(
     GatewayIdentityOptions? identity = null,
     ControlOwnership? ownership = null) : Protos.GatewayEgress.GatewayEgressBase
 {
+    /// <summary>Per stream: a peer sending unknown control ids waits instead of flooding the store.</summary>
+    private const int MaxConcurrentLookups = 16;
+
+    private static readonly TimeSpan PublishTimeout = TimeSpan.FromSeconds(3);
+
     private readonly ControlOwnership _ownership = ownership ?? new ControlOwnership();
 
     public override Task Connect(
@@ -98,6 +103,8 @@ public sealed class GatewayEgressService(
         // carries the current value. Null until the gateway reports one (→ sync state "unknown").
         var revisionBox = new RevisionBox();
         Task? heartbeatLoop = null;
+        var lookups = new List<Task>();
+        var lookupSlots = new SemaphoreSlim(MaxConcurrentLookups);
         try
         {
             logger.LogInformation("Gateway {GatewayId} connected (egress)", gatewayId);
@@ -163,15 +170,21 @@ public sealed class GatewayEgressService(
                             logger.LogWarning("Dropping a result from gateway {GatewayId}: its control_id is not a GUID", gatewayId);
                             break;
                         }
-                        if (!await _ownership.IsOwnedByAsync(controlId, gatewayId, streamCt).ConfigureAwait(false))
+                        switch (_ownership.IsOwnedHere(controlId, gatewayId))
                         {
-                            logger.LogWarning(
-                                "Dropping a result from gateway {GatewayId} for control {ControlId}: no such command was sent to it",
-                                gatewayId, controlId);
-                            break;
+                            case true:
+                                await PublishResultAsync(controlId, result, streamCt).ConfigureAwait(false);
+                                break;
+                            case false:
+                                LogNotOwned(gatewayId, controlId);
+                                break;
+                            default:
+                                // Off this loop, so a slow store holds up neither other results nor status frames.
+                                await lookupSlots.WaitAsync(streamCt).ConfigureAwait(false);
+                                lookups.RemoveAll(t => t.IsCompleted);
+                                lookups.Add(PublishIfOwnedElsewhereAsync(gatewayId, controlId, result, lookupSlots));
+                                break;
                         }
-                        await bus.PublishResultAsync(controlId.ToString(), ControlCommandMapper.ToResultJson(result), streamCt)
-                            .ConfigureAwait(false);
                         break;
 
                     default:
@@ -204,6 +217,38 @@ public sealed class GatewayEgressService(
                 "Gateway {GatewayId} disconnected (egress){Reason}",
                 gatewayId,
                 connection.IsSuperseded ? " — superseded by a newer connection" : string.Empty);
+            // Results already received are still published after a disconnect; each lookup is bounded and never throws.
+            await Task.WhenAll(lookups).ConfigureAwait(false);
+        }
+    }
+
+    private Task PublishResultAsync(Guid controlId, ControlResult result, CancellationToken ct)
+        => bus.PublishResultAsync(controlId.ToString(), ControlCommandMapper.ToResultJson(result), ct);
+
+    private void LogNotOwned(string gatewayId, Guid controlId) => logger.LogWarning(
+        "Dropping a result from gateway {GatewayId} for control {ControlId}: no such command was sent to it",
+        gatewayId, controlId);
+
+    /// <summary>For a command this replica did not send. Not tied to the stream, which may end meanwhile.</summary>
+    private async Task PublishIfOwnedElsewhereAsync(string gatewayId, Guid controlId, ControlResult result, SemaphoreSlim slot)
+    {
+        try
+        {
+            if (!await _ownership.IsOwnedElsewhereAsync(controlId, gatewayId).ConfigureAwait(false))
+            {
+                LogNotOwned(gatewayId, controlId);
+                return;
+            }
+            using var timeout = new CancellationTokenSource(PublishTimeout);
+            await PublishResultAsync(controlId, result, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Result of control {ControlId} from gateway {GatewayId} could not be published", controlId, gatewayId);
+        }
+        finally
+        {
+            slot.Release();
         }
     }
 

@@ -16,25 +16,36 @@ public sealed class NatsKvControlOwnerStore(INatsJSContext js) : IControlOwnerSt
         => _kv ??= await new NatsKVContext(js).CreateStoreAsync(
             new NatsKVConfig(BucketName) { History = 1, MaxAge = ControlOwnership.Retention }, ct).ConfigureAwait(false);
 
-    public async Task PutAsync(Guid controlId, string gatewayId, CancellationToken cancellationToken)
-    {
-        var kv = await GetKvAsync(cancellationToken).ConfigureAwait(false);
-        await kv.PutAsync(controlId.ToString(), Encoding.UTF8.GetBytes(gatewayId), cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public Task PutAsync(Guid controlId, string gatewayId, CancellationToken cancellationToken)
+        => WithKvAsync(async kv => await kv.PutAsync(
+            controlId.ToString(), Encoding.UTF8.GetBytes(gatewayId), cancellationToken: cancellationToken)
+            .ConfigureAwait(false), cancellationToken);
 
-    public async Task<string?> GetAsync(Guid controlId, CancellationToken cancellationToken)
+    public Task<string?> GetAsync(Guid controlId, CancellationToken cancellationToken)
+        => WithKvAsync(async kv =>
+        {
+            try
+            {
+                var entry = await kv.GetEntryAsync<byte[]>(controlId.ToString(), cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                return entry.Value is { } value ? Encoding.UTF8.GetString(value) : null;
+            }
+            catch (NatsKVKeyNotFoundException)
+            {
+                return null;
+            }
+        }, cancellationToken);
+
+    private async Task<T> WithKvAsync<T>(Func<INatsKVStore, Task<T>> use, CancellationToken ct)
     {
-        var kv = await GetKvAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var entry = await kv.GetEntryAsync<byte[]>(controlId.ToString(), cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
-            return entry.Value is { } value ? Encoding.UTF8.GetString(value) : null;
+            return await use(await GetKvAsync(ct).ConfigureAwait(false)).ConfigureAwait(false);
         }
-        catch (NatsKVKeyNotFoundException)
+        catch
         {
-            return null;
+            _kv = null; // The bucket may be gone (NATS restored empty): the next call creates it again.
+            throw;
         }
     }
 }

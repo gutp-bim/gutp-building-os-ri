@@ -166,9 +166,14 @@ public class GatewayBridgeEgressNatsTest(NatsFixture fixture) : IntegrationTestB
         Assert.Equal("gw-1", await otherReplica.GetAsync(control, CancellationToken.None));
         Assert.Null(await otherReplica.GetAsync(Guid.NewGuid(), CancellationToken.None));
 
-        using var ownership = new ControlOwnership(otherReplica);
-        Assert.True(await ownership.IsOwnedByAsync(control, "gw-1", CancellationToken.None));
-        Assert.False(await ownership.IsOwnedByAsync(control, "gw-2", CancellationToken.None));
+        await using var ownership = new ControlOwnership(otherReplica);
+        Assert.True(await ownership.IsOwnedElsewhereAsync(control, "gw-1"));
+        Assert.False(await ownership.IsOwnedElsewhereAsync(control, "gw-2"));
+
+        // The bucket disappears under running replicas (NATS restored empty): the next command brings it back.
+        await js.DeleteStreamAsync("KV_control-owner");
+        await using (var sender = new ControlOwnership(otherReplica)) sender.Record(control, "gw-1");
+        Assert.Equal("gw-1", await otherReplica.GetAsync(control, CancellationToken.None));
     }
 
     private static async Task<string> PublishUntilReceived(

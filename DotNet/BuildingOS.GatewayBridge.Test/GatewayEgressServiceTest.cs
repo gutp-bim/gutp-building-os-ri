@@ -247,20 +247,65 @@ public class GatewayEgressServiceTest
             await ReportAsync(ownership, "gw-1", sentElsewhere.ToString(), sentHere.ToString()));
     }
 
+    [Fact]
+    public async Task Connect_SlowSharedStore_DelaysNoOtherResult_AndSurvivesTheDisconnect()
+    {
+        var (sentHere, sentElsewhere) = (Guid.NewGuid(), Guid.NewGuid());
+        var gate = new TaskCompletionSource();
+        var shared = new FakeControlOwnerStore();
+        await shared.PutAsync(sentElsewhere, "gw-1", CancellationToken.None);
+        shared.ReadGate = gate.Task;
+        var ownership = new ControlOwnership(shared);
+        ownership.Record(sentHere, "gw-1");
+
+        var bus = new FakeEgressCommandBus();
+        var service = new GatewayEgressService(bus, new GatewayConnectionRegistry(),
+            NullLogger<GatewayEgressService>.Instance, ownership: ownership);
+        var reader = new FakeStreamReader<EgressUp>();
+        reader.Push(new EgressUp { Hello = new Hello { GatewayId = "gw-1" } });
+        foreach (var id in new[] { sentElsewhere, sentHere })
+            reader.Push(new EgressUp { Result = new ControlResult { ControlId = id.ToString(), Success = true } });
+        using var disconnect = new CancellationTokenSource();
+        var run = service.RunAsync(reader, new FakeStreamWriter<EgressDown>(), disconnect.Token);
+
+        Assert.Equal(sentHere.ToString(), (await bus.WaitForResult()).ControlId);
+        disconnect.Cancel();
+        gate.SetResult();
+        Assert.Equal(sentElsewhere.ToString(), (await bus.WaitForResult()).ControlId);
+        await run;
+    }
+
+    [Fact]
+    public async Task ControlOwnership_WaitsForAnEntryStillBeingWritten_AndRetriesAFailedWrite()
+    {
+        var control = Guid.NewGuid();
+        var shared = new FakeControlOwnerStore { FailingPuts = 1 };
+        var asked = new ControlOwnership(shared).IsOwnedElsewhereAsync(control, "gw-1"); // before anything is stored
+
+        await using (var sender = new ControlOwnership(shared)) sender.Record(control, "gw-1"); // dispose = shutdown
+
+        Assert.True(await asked);
+    }
+
     private sealed class FakeControlOwnerStore : IControlOwnerStore
     {
         private readonly ConcurrentDictionary<Guid, string> _owners = new();
         public bool Down { get; init; }
+        public int FailingPuts { get; set; }
+        public Task ReadGate { get; set; } = Task.CompletedTask;
 
         public Task PutAsync(Guid controlId, string gatewayId, CancellationToken cancellationToken)
         {
-            if (Down) throw new InvalidOperationException("nats down");
+            if (Down || FailingPuts-- > 0) throw new InvalidOperationException("nats down");
             _owners[controlId] = gatewayId;
             return Task.CompletedTask;
         }
 
-        public Task<string?> GetAsync(Guid controlId, CancellationToken cancellationToken)
-            => Down ? throw new InvalidOperationException("nats down") : Task.FromResult(_owners.GetValueOrDefault(controlId));
+        public async Task<string?> GetAsync(Guid controlId, CancellationToken cancellationToken)
+        {
+            await ReadGate;
+            return Down ? throw new InvalidOperationException("nats down") : _owners.GetValueOrDefault(controlId);
+        }
     }
 
     [Fact]
