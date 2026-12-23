@@ -47,6 +47,8 @@ builder.Services.AddSingleton<INatsJSContext>(sp => new NatsJSContext(sp.GetRequ
 // the MQTT/AMQP ingress workers; this service is the pure egress control plane.
 builder.Services.AddSingleton<GatewayConnectionRegistry>();
 builder.Services.AddSingleton<IEgressCommandBus, NatsEgressCommandBus>();
+builder.Services.AddSingleton<IControlOwnerStore, NatsKvControlOwnerStore>();
+builder.Services.AddSingleton<ControlOwnership>();
 
 // ── Cross-replica connection heartbeat (#230 Phase 2②, ADR-0004) ─────────────
 // Each live egress stream refreshes a per-gateway KV entry on GATEWAY_HEARTBEAT_INTERVAL_SEC; the

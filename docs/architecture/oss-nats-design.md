@@ -25,6 +25,9 @@ Change Feed with NATS JetStream.
 > **Hot value store.** The latest value per point lives in a NATS **KV bucket** `telemetry-latest`
 > (`History=1`), not a JetStream stream — see `docs/architecture/oss-tier-architecture.md`.
 
+> **Command owner store.** GatewayBridge keeps control ID → gateway ID in the KV bucket `control-owner`
+> (`History=1`, `MaxAge` 1 h) and publishes a `ControlResult` only when it comes from that gateway.
+
 The implementation uses the `building-os.*` prefix already present in
 ConnectorWorker, API Server, GatewayBridge, and the Hono bridge.
 

@@ -196,6 +196,118 @@ public class GatewayEgressServiceTest
         Assert.True(registry.IsConnected("gw-1"));
     }
 
+    /// <summary>Sends <paramref name="controlId"/>'s result as <paramref name="gatewayId"/> and returns what was published.</summary>
+    private static async Task<List<string>> ReportAsync(ControlOwnership? ownership, string gatewayId, params string[] controlIds)
+    {
+        var bus = new FakeEgressCommandBus();
+        var service = new GatewayEgressService(bus, new GatewayConnectionRegistry(),
+            NullLogger<GatewayEgressService>.Instance, ownership: ownership);
+        var reader = new FakeStreamReader<EgressUp>();
+        reader.Push(new EgressUp { Hello = new Hello { GatewayId = gatewayId } });
+        foreach (var id in controlIds)
+            reader.Push(new EgressUp { Result = new ControlResult { ControlId = id, Success = true } });
+        reader.Complete();
+        await service.RunAsync(reader, new FakeStreamWriter<EgressDown>(), CancellationToken.None);
+        return bus.PublishedControlIds();
+    }
+
+    [Fact]
+    public async Task Connect_PublishesOnlyResultsOfCommandsSentToThatGateway()
+    {
+        var (own, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var ownership = new ControlOwnership();
+        ownership.Record(own, "gw-1");
+        ownership.Record(other, "gw-2");
+
+        // Another gateway's command, an unknown one and an id that is no GUID are dropped; the stream goes on.
+        Assert.Equal([own.ToString()],
+            await ReportAsync(ownership, "gw-1", other.ToString(), Guid.NewGuid().ToString(), "x.y", "", own.ToString()));
+        Assert.Empty(await ReportAsync(null, "gw-1", own.ToString()));
+    }
+
+    [Fact]
+    public async Task Connect_AcceptsTheResultAfterReconnectingToAnotherReplica()
+    {
+        var control = Guid.NewGuid();
+        var shared = new FakeControlOwnerStore();
+        new ControlOwnership(shared).Record(control, "gw-1"); // the replica that sent the command
+
+        Assert.Empty(await ReportAsync(new ControlOwnership(shared), "gw-2", control.ToString()));
+        Assert.Equal([control.ToString()], await ReportAsync(new ControlOwnership(shared), "gw-1", control.ToString()));
+    }
+
+    [Fact]
+    public async Task Connect_SharedOwnerStoreDown_KeepsThisReplicasResultsAndDropsTheRest()
+    {
+        var (sentHere, sentElsewhere) = (Guid.NewGuid(), Guid.NewGuid());
+        var ownership = new ControlOwnership(new FakeControlOwnerStore { Down = true });
+        ownership.Record(sentHere, "gw-1");
+
+        Assert.Equal([sentHere.ToString()],
+            await ReportAsync(ownership, "gw-1", sentElsewhere.ToString(), sentHere.ToString()));
+    }
+
+    [Fact]
+    public async Task Connect_SlowSharedStore_DelaysNoOtherResult_AndSurvivesTheDisconnect()
+    {
+        var (sentHere, sentElsewhere) = (Guid.NewGuid(), Guid.NewGuid());
+        var gate = new TaskCompletionSource();
+        var shared = new FakeControlOwnerStore();
+        await shared.PutAsync(sentElsewhere, "gw-1", CancellationToken.None);
+        shared.ReadGate = gate.Task;
+        var ownership = new ControlOwnership(shared);
+        ownership.Record(sentHere, "gw-1");
+
+        var bus = new FakeEgressCommandBus();
+        var service = new GatewayEgressService(bus, new GatewayConnectionRegistry(),
+            NullLogger<GatewayEgressService>.Instance, ownership: ownership);
+        var reader = new FakeStreamReader<EgressUp>();
+        reader.Push(new EgressUp { Hello = new Hello { GatewayId = "gw-1" } });
+        foreach (var id in new[] { sentElsewhere, sentHere })
+            reader.Push(new EgressUp { Result = new ControlResult { ControlId = id.ToString(), Success = true } });
+        using var disconnect = new CancellationTokenSource();
+        var run = service.RunAsync(reader, new FakeStreamWriter<EgressDown>(), disconnect.Token);
+
+        Assert.Equal(sentHere.ToString(), (await bus.WaitForResult()).ControlId);
+        disconnect.Cancel();
+        gate.SetResult();
+        Assert.Equal(sentElsewhere.ToString(), (await bus.WaitForResult()).ControlId);
+        await run;
+    }
+
+    [Fact]
+    public async Task ControlOwnership_WaitsForAnEntryStillBeingWritten_AndRetriesAFailedWrite()
+    {
+        var control = Guid.NewGuid();
+        var shared = new FakeControlOwnerStore { FailingPuts = 1 };
+        var asked = new ControlOwnership(shared).IsOwnedElsewhereAsync(control, "gw-1"); // before anything is stored
+
+        await using (var sender = new ControlOwnership(shared)) sender.Record(control, "gw-1"); // dispose = shutdown
+
+        Assert.True(await asked);
+    }
+
+    private sealed class FakeControlOwnerStore : IControlOwnerStore
+    {
+        private readonly ConcurrentDictionary<Guid, string> _owners = new();
+        public bool Down { get; init; }
+        public int FailingPuts { get; set; }
+        public Task ReadGate { get; set; } = Task.CompletedTask;
+
+        public Task PutAsync(Guid controlId, string gatewayId, CancellationToken cancellationToken)
+        {
+            if (Down || FailingPuts-- > 0) throw new InvalidOperationException("nats down");
+            _owners[controlId] = gatewayId;
+            return Task.CompletedTask;
+        }
+
+        public async Task<string?> GetAsync(Guid controlId, CancellationToken cancellationToken)
+        {
+            await ReadGate;
+            return Down ? throw new InvalidOperationException("nats down") : _owners.GetValueOrDefault(controlId);
+        }
+    }
+
     [Fact]
     public async Task Connect_RejectsFirstFrameThatIsNotHello()
     {
@@ -405,6 +517,13 @@ public class GatewayEgressServiceTest
         }
 
         public Task WaitForSubscription(string gatewayId) => Signal(gatewayId).Task;
+
+        public List<string> PublishedControlIds()
+        {
+            var ids = new List<string>();
+            while (_results.Reader.TryRead(out var r)) ids.Add(r.ControlId);
+            return ids;
+        }
 
         public async Task<(string ControlId, string Json)> WaitForResult()
             => await _results.Reader.ReadAsync();
