@@ -19,6 +19,11 @@ publishes images for (`v*.*.*`).
   `passTLSClientCert` header (`GRPC_{INGRESS,EGRESS}_GATEWAY_ID_HEADER=X-Forwarded-Tls-Client-Cert-Info`), so no
   plugin is needed. Traefik v3 cuts streams after 60 s by default: see
   [`oss-gateway-security-ops.md`](./docs/operations/oss-gateway-security-ops.md) §2.
+- **A gateway can report results only for the commands sent to it.** GatewayBridge published any `ControlResult` it
+  received, so a gateway that knew another one's `control_id` could report that command as succeeded or failed. The
+  bridge now remembers which gateway each command went to (shared between replicas in the NATS KV bucket
+  `control-owner`, kept for one hour) and drops every other result with a warning. This check is always on; it relies
+  on the gateway identity check above to know who the peer is.
 
 ### Changed
 

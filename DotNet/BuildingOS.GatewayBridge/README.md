@@ -7,7 +7,7 @@ BuildingOS.ConnectorWorker alongside the MQTT/AMQP ingress workers (gated on `GR
 
 ## Scaling & replica routing (stateless)
 
-The bridge holds **no persistent state**. A replica only subscribes to the NATS per-gateway subject
+The bridge holds **no persistent state** of its own. A replica only subscribes to the NATS per-gateway subject
 `building-os.control.request.gw.{gatewayId}` for the gateways whose egress stream it currently holds.
 Because routing to the holding replica is done by NATS (per-gateway subject fan-in), the gRPC L7 LB
 may place a BOWS connection on any replica — a command published to a gateway's subject always reaches
@@ -15,6 +15,14 @@ the replica holding that gateway's stream.
 
 Failover: if a replica dies, its subscriptions vanish with it; BOWS reconnects (to any replica) and
 that replica re-subscribes. There is nothing to drain or migrate — the durable spine is NATS.
+
+## Results are accepted only from the gateway that got the command
+
+The `control_id` of a `ControlResult` is chosen by the peer, so the bridge records which gateway each command was sent
+to and drops (with a warning) a result from any other gateway, for an unknown command, or more than an hour after the
+command. The record is kept in memory and in the NATS KV bucket `control-owner`, so a gateway that reconnects to
+another replica can still report. If JetStream is unavailable, commands and results on the same replica keep working;
+only results reported through another replica are dropped (the caller sees the result timeout).
 
 ## Multi-connection policy: supersede (last-writer-wins)
 

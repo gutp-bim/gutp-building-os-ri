@@ -196,6 +196,73 @@ public class GatewayEgressServiceTest
         Assert.True(registry.IsConnected("gw-1"));
     }
 
+    /// <summary>Sends <paramref name="controlId"/>'s result as <paramref name="gatewayId"/> and returns what was published.</summary>
+    private static async Task<List<string>> ReportAsync(ControlOwnership? ownership, string gatewayId, params string[] controlIds)
+    {
+        var bus = new FakeEgressCommandBus();
+        var service = new GatewayEgressService(bus, new GatewayConnectionRegistry(),
+            NullLogger<GatewayEgressService>.Instance, ownership: ownership);
+        var reader = new FakeStreamReader<EgressUp>();
+        reader.Push(new EgressUp { Hello = new Hello { GatewayId = gatewayId } });
+        foreach (var id in controlIds)
+            reader.Push(new EgressUp { Result = new ControlResult { ControlId = id, Success = true } });
+        reader.Complete();
+        await service.RunAsync(reader, new FakeStreamWriter<EgressDown>(), CancellationToken.None);
+        return bus.PublishedControlIds();
+    }
+
+    [Fact]
+    public async Task Connect_PublishesOnlyResultsOfCommandsSentToThatGateway()
+    {
+        var (own, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var ownership = new ControlOwnership();
+        ownership.Record(own, "gw-1");
+        ownership.Record(other, "gw-2");
+
+        // Another gateway's command, an unknown one and an id that is no GUID are dropped; the stream goes on.
+        Assert.Equal([own.ToString()],
+            await ReportAsync(ownership, "gw-1", other.ToString(), Guid.NewGuid().ToString(), "x.y", "", own.ToString()));
+        Assert.Empty(await ReportAsync(null, "gw-1", own.ToString()));
+    }
+
+    [Fact]
+    public async Task Connect_AcceptsTheResultAfterReconnectingToAnotherReplica()
+    {
+        var control = Guid.NewGuid();
+        var shared = new FakeControlOwnerStore();
+        new ControlOwnership(shared).Record(control, "gw-1"); // the replica that sent the command
+
+        Assert.Empty(await ReportAsync(new ControlOwnership(shared), "gw-2", control.ToString()));
+        Assert.Equal([control.ToString()], await ReportAsync(new ControlOwnership(shared), "gw-1", control.ToString()));
+    }
+
+    [Fact]
+    public async Task Connect_SharedOwnerStoreDown_KeepsThisReplicasResultsAndDropsTheRest()
+    {
+        var (sentHere, sentElsewhere) = (Guid.NewGuid(), Guid.NewGuid());
+        var ownership = new ControlOwnership(new FakeControlOwnerStore { Down = true });
+        ownership.Record(sentHere, "gw-1");
+
+        Assert.Equal([sentHere.ToString()],
+            await ReportAsync(ownership, "gw-1", sentElsewhere.ToString(), sentHere.ToString()));
+    }
+
+    private sealed class FakeControlOwnerStore : IControlOwnerStore
+    {
+        private readonly ConcurrentDictionary<Guid, string> _owners = new();
+        public bool Down { get; init; }
+
+        public Task PutAsync(Guid controlId, string gatewayId, CancellationToken cancellationToken)
+        {
+            if (Down) throw new InvalidOperationException("nats down");
+            _owners[controlId] = gatewayId;
+            return Task.CompletedTask;
+        }
+
+        public Task<string?> GetAsync(Guid controlId, CancellationToken cancellationToken)
+            => Down ? throw new InvalidOperationException("nats down") : Task.FromResult(_owners.GetValueOrDefault(controlId));
+    }
+
     [Fact]
     public async Task Connect_RejectsFirstFrameThatIsNotHello()
     {
@@ -405,6 +472,13 @@ public class GatewayEgressServiceTest
         }
 
         public Task WaitForSubscription(string gatewayId) => Signal(gatewayId).Task;
+
+        public List<string> PublishedControlIds()
+        {
+            var ids = new List<string>();
+            while (_results.Reader.TryRead(out var r)) ids.Add(r.ControlId);
+            return ids;
+        }
 
         public async Task<(string ControlId, string Json)> WaitForResult()
             => await _results.Reader.ReadAsync();

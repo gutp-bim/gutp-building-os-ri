@@ -153,6 +153,24 @@ public class GatewayBridgeEgressNatsTest(NatsFixture fixture) : IntegrationTestB
         }
     }
 
+    [Fact]
+    public async Task ControlOwner_IsSharedBetweenReplicas()
+    {
+        var (nats, js) = await fixture.CreateJetStreamAsync();
+        await using var _ = nats;
+        var control = Guid.NewGuid();
+
+        await new NatsKvControlOwnerStore(js).PutAsync(control, "gw-1", CancellationToken.None);
+
+        var otherReplica = new NatsKvControlOwnerStore(js);
+        Assert.Equal("gw-1", await otherReplica.GetAsync(control, CancellationToken.None));
+        Assert.Null(await otherReplica.GetAsync(Guid.NewGuid(), CancellationToken.None));
+
+        using var ownership = new ControlOwnership(otherReplica);
+        Assert.True(await ownership.IsOwnedByAsync(control, "gw-1", CancellationToken.None));
+        Assert.False(await ownership.IsOwnedByAsync(control, "gw-2", CancellationToken.None));
+    }
+
     private static async Task<string> PublishUntilReceived(
         NATS.Client.Core.NatsConnection conn, string subject, string payload, TaskCompletionSource<string> received)
     {

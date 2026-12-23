@@ -21,6 +21,8 @@ namespace BuildingOS.GatewayBridge.Services;
 /// <paramref name="identity"/> (GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY) binds the Hello's gateway id to the client
 /// certificate the mTLS ingress verified. Without it any peer trusted by the ingress can name another gateway:
 /// the supersede policy then closes that gateway's stream and hands its device-control commands to the caller.
+///
+/// <paramref name="ownership"/>: a result is published only for a command sent to the same gateway.
 /// </summary>
 public sealed class GatewayEgressService(
     IEgressCommandBus bus,
@@ -28,8 +30,11 @@ public sealed class GatewayEgressService(
     ILogger<GatewayEgressService> logger,
     IGatewayConnectionStatusStore? status = null,
     GatewayHeartbeatOptions? heartbeat = null,
-    GatewayIdentityOptions? identity = null) : Protos.GatewayEgress.GatewayEgressBase
+    GatewayIdentityOptions? identity = null,
+    ControlOwnership? ownership = null) : Protos.GatewayEgress.GatewayEgressBase
 {
+    private readonly ControlOwnership _ownership = ownership ?? new ControlOwnership();
+
     public override Task Connect(
         IAsyncStreamReader<EgressUp> requestStream,
         IServerStreamWriter<EgressDown> responseStream,
@@ -122,6 +127,7 @@ public sealed class GatewayEgressService(
                     logger.LogWarning("Dropping unmappable command for gateway {GatewayId}", gatewayId);
                     return;
                 }
+                _ownership.Record(Guid.Parse(command.ControlId), gatewayId);
                 await WriteDownAsync(new EgressDown { Command = command }).ConfigureAwait(false);
             }, streamCt).ConfigureAwait(false);
 
@@ -151,7 +157,20 @@ public sealed class GatewayEgressService(
 
                     case EgressUp.MOneofCase.Result:
                         var result = up.Result;
-                        await bus.PublishResultAsync(result.ControlId, ControlCommandMapper.ToResultJson(result), streamCt)
+                        // The peer chose this id. Without the check it could report the outcome of another gateway's command.
+                        if (!Guid.TryParse(result.ControlId, out var controlId))
+                        {
+                            logger.LogWarning("Dropping a result from gateway {GatewayId}: its control_id is not a GUID", gatewayId);
+                            break;
+                        }
+                        if (!await _ownership.IsOwnedByAsync(controlId, gatewayId, streamCt).ConfigureAwait(false))
+                        {
+                            logger.LogWarning(
+                                "Dropping a result from gateway {GatewayId} for control {ControlId}: no such command was sent to it",
+                                gatewayId, controlId);
+                            break;
+                        }
+                        await bus.PublishResultAsync(controlId.ToString(), ControlCommandMapper.ToResultJson(result), streamCt)
                             .ConfigureAwait(false);
                         break;
 
