@@ -1,3 +1,4 @@
+using BuildingOS.Shared.Infrastructure.Gateway;
 using Amazon.Runtime;
 using Amazon.S3;
 using BuildingOS.ConnectorWorker.Connectors;
@@ -211,7 +212,7 @@ public static class ConnectorWorkerServiceCollectionExtensions
         builder.Services.AddGrpc();
         // Identity binding (#296): bind frame gateway_id to the mTLS-ingress trusted header when
         // GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true (default off preserves provenance-only).
-        builder.Services.AddSingleton(IngressIdentityOptions.Parse(
+        builder.Services.AddSingleton(GatewayIdentityOptions.Parse(
             builder.Configuration["GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY"],
             builder.Configuration["GRPC_INGRESS_GATEWAY_ID_HEADER"]));
         // Hierarchy completeness (#292): reject telemetry for points the twin does not place under a

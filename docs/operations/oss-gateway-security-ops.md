@@ -17,7 +17,7 @@
 | 経路 | サービス | 認証 | 束縛 |
 |---|---|---|---|
 | テレメトリ ingress | ConnectorWorker `GatewayIngress`（gRPC :5051） | mTLS（client CA）→ 信頼ヘッダ | `frame.gateway_id == X-Gateway-Id`（#296, enforce 切替） |
-| 制御 egress | GatewayBridge `GatewayEgress`（gRPC :5052） | mTLS（client CA） | per-gateway NATS routing |
+| 制御 egress | GatewayBridge `GatewayEgress`（gRPC :5052） | mTLS（client CA）→ 信頼ヘッダ | `Hello.gateway_id == 証明書の CN`（enforce 切替） |
 | point list 同期 | ApiServer `GET /gateways/{id}/pointlist` | mTLS → 信頼ヘッダ | `header X-Gateway-Id == path {id}`（#224） |
 
 3 経路すべてが **同一のクライアント CA と同一の信頼ヘッダ（`X-Gateway-Id`）** を共有します。証明書 1 枚で
@@ -84,11 +84,23 @@ ConnectorWorker GatewayIngress                                ApiServer /gateway
 ```
 
 - ヘッダ名は両経路とも `X-Gateway-Id`（変更時は ingress / `GRPC_INGRESS_GATEWAY_ID_HEADER` / #224 設定を**揃える**）。
-- `passTLSClientCert` は `X-Forwarded-Tls-Client-Cert-Info` を付与する。CN → `X-Gateway-Id` への単純化は軽量
-  プラグイン/サイドカー、または CN をそのまま `gateway_id` とする運用で対応（要 infra レビュー、
-  [oss-gateway-pointlist-sync.md](../architecture/oss-gateway-pointlist-sync.md)）。
+- 制御 egress は `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY=true` で `Hello` の `gateway_id` を照合し、合わなければ
+  `PERMISSION_DENIED` で断る。照合しないと、信頼する CA の証明書を持つ別のゲートウェイが他の gateway id を名乗り、
+  本物の接続を閉じさせて、その機器制御の指令を受け取れる。
+- 信頼ヘッダは 2 つの形を読める。ヘッダ名（`GRPC_INGRESS_GATEWAY_ID_HEADER`・`GRPC_EGRESS_GATEWAY_ID_HEADER`）で決まる。
+  - `X-Forwarded-Tls-Client-Cert-Info`: **Traefik 標準の `passTLSClientCert` の出力そのまま**。証明書の CN を
+    gateway id とする。プラグインは要らない。`info.subject.commonName` だけを有効にすること（ほかの項目を足すと、
+    形が合わず全て拒否になる）。
+  - それ以外（既定 `X-Gateway-Id`）: 値がそのまま gateway id。nginx・Envoy など、CN だけをヘッダに入れられる前段用。
+- ApiServer の pointlist は `X-Gateway-Id` だけを読む。Traefik で使うには CN からの変換が別に要る
+  （[oss-gateway-pointlist-sync.md](../architecture/oss-gateway-pointlist-sync.md)）。
 
 ### Traefik 設定例（ingress 共通）
+
+GatewayBridge は、chart の `ingress.mtls.requireGatewayIdentity: true`（umbrella では `gatewayBridge.ingress.mtls.…`）で
+Middleware と環境変数の両方が入る。ConnectorWorker の取り込み口は chart に Service と IngressRoute が無いので、
+下の例で足す（ワーカーには `GRPC_INGRESS_PORT=5051`・`GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true`・
+`GRPC_INGRESS_GATEWAY_ID_HEADER=X-Forwarded-Tls-Client-Cert-Info` を設定する）。
 
 ```yaml
 apiVersion: traefik.io/v1alpha1
@@ -106,9 +118,66 @@ spec:
   passTLSClientCert:
     info:
       subject: { commonName: true }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: connector-worker-grpc, namespace: building-os }
+spec:
+  # umbrella chart のラベル。単体の chart では app.kubernetes.io/name: connector-worker
+  selector: { app: connector-worker }
+  ports: [{ name: grpc, port: 5051, targetPort: 5051, appProtocol: kubernetes.io/h2c }]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: { name: gateway-ingress-grpc, namespace: building-os }
+spec:
+  entryPoints: [gateways]
+  routes:
+    - match: Host(`gateway-ingress.example.com`)
+      kind: Rule
+      middlewares: [{ name: gateway-id-from-cert }]
+      services: [{ name: connector-worker-grpc, port: 5051, scheme: h2c }]
+  tls:
+    secretName: gateway-ingress-server-tls
+    options: { name: gateway-mtls, namespace: building-os }
 ```
 
-このミドルウェアを **GatewayIngress ルート・pointlist ルートの両方**に適用する。
+このミドルウェアは、照合を有効にする**すべてのゲートウェイ向けルート**に付ける。Traefik は同名のヘッダを上書きするので、
+クライアントが送った値は残らない。CN の無い証明書ではヘッダの形が崩れ、拒否になる。
+
+#### 長い接続と `readTimeout`（必須）
+
+Traefik v3 の entryPoint は `respondingTimeouts.readTimeout` が既定で **60 秒**で、開いたままの gRPC ストリームも
+60 秒で切る（`GatewayEgress.Connect` が 60 秒ごとに 504 で切れ、`gateway_offline` の判定が揺れる）。ゲートウェイ用の
+entryPoint を分け、そこだけ無効にする。
+
+```yaml
+# Traefik の静的設定
+entryPoints:
+  gateways:
+    address: ":8443"
+    transport:
+      respondingTimeouts:
+        readTimeout: 0
+```
+
+mTLS を必須にした経路だけに使うこと（遅い要求で接続を占有されうるため、公開の entryPoint では既定のままにする）。
+chart の GatewayBridge の IngressRoute は `websecure` を使うので、分けるときは `ingress.entryPoint` を設定する
+（umbrella では `gatewayBridge.ingress.entryPoint`）。
+
+#### 確認の記録（2026-12-23）
+
+Traefik v3.5（file provider）・ConnectorWorker・GatewayBridge を Docker でつなぎ、両方の照合を有効にして確かめた。
+Kubernetes の CRD での動作は未確認。
+
+| 送り方 | GatewayIngress | GatewayEgress |
+|---|---|---|
+| CN = gateway id の証明書（中間 CA つき） | 受け付けた | つながった |
+| 証明書なし | Traefik が拒否 | （同じ設定） |
+| 別の gateway の証明書、ヘッダの偽装あり・なし | `accepted` = 0 | `PERMISSION_DENIED`。本物の接続は切れない |
+| CN の無い証明書、ヘッダの偽装あり | `accepted` = 0 | — |
+| Traefik を通さない | `accepted` = 0 | — |
+| `readTimeout` 既定 / 0 で開いたまま | — | 60 秒で切断 / 77 秒の間つながったまま |
 
 ---
 
@@ -122,7 +191,8 @@ spec:
    （ヘッダ・スプーフィング防止）。
 3. ingress テレメトリは `GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true` で束縛を有効化。重複・異値の信頼ヘッダは
    **fail-closed**（拒否）で扱われる（[#296](https://github.com/takashikasuya/gutp-building-os-oss/issues/296)）。
-4. 起動ログで ingress の `identity-binding=enforced/off` を確認する（「listener up なのに enforcement off」検知）。
+4. 制御 egress は `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY=true` で束縛を有効化する（既定は無効）。
+5. 起動ログで ingress・egress の `identity-binding=enforced/off` を確認する（「listener up なのに enforcement off」検知）。
 
 > 失敗モード: ②を怠ると、攻撃者が自分で `X-Gateway-Id` を送って他 GW になりすませる。①を怠ると mTLS を
 > バイパスして h2c リスナーへ直接到達できる。**①②は本機能の前提条件**であり、コードだけでは担保できない。
@@ -167,7 +237,9 @@ mTLS の失効は「もう接続させない」を**速く・確実に**反映�
 3. メトリクス `building_os.ingress.messages{result}` を観察し、`identity_mismatch`/`identity_missing` が
    出ないこと（= ヘッダと `gateway_id` が一致）を確認。
 4. **ON**（`GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true`）に切替。起動ログで `identity-binding=enforced` を確認。
-5. 切り戻しは env を外して recreate（即時 OFF）。
+5. egress も同様に `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY=true` にする。先に全ゲートウェイの証明書の CN が
+   gateway id と一致することを確かめる（違うゲートウェイは制御の指令を受け取れなくなる）。
+6. 切り戻しは env を外して recreate（即時 OFF）。
 
 ---
 
@@ -179,6 +251,7 @@ mTLS の失効は「もう接続させない」を**速く・確実に**反映�
 - [ ] 証明書なしのアクセスが拒否される（mTLS 必須）。
 - [ ] 別 gateway 証明書での pointlist アクセスが **403**、ingress 送信が **skip（identity_mismatch）**。
 - [ ] `GRPC_INGRESS_REQUIRE_GATEWAY_IDENTITY=true` の起動ログに `identity-binding=enforced` が出る。
+- [ ] 別 gateway の証明書での `GatewayEgress.Connect` が `PERMISSION_DENIED`。正しい証明書の接続が 60 秒を超えて切れない。
 - [ ] ローテーション（CA 併記 → 移行 → 旧 CA 除外）が接続断なしで通る。
 - [ ] 失効（CA 除外 + twin 所有権剥奪）でテレメトリ/制御が止まる。
 

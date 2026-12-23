@@ -5,6 +5,7 @@ using BuildingOS.GatewayBridge.Infrastructure;
 using BuildingOS.GatewayBridge.Protos;
 using BuildingOS.GatewayBridge.Services;
 using BuildingOS.Shared.Domain;
+using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.Shared.Infrastructure.Oss;
 using Grpc.Core;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -84,6 +85,58 @@ public class GatewayEgressServiceTest
 
         reader.Complete();
         await run;
+    }
+
+    private static async Task<StatusCode?> HelloAsync(
+        GatewayConnectionRegistry registry, GatewayIdentityOptions? identity, string gatewayId, params (string Key, string Value)[] headers)
+    {
+        var service = new GatewayEgressService(new FakeEgressCommandBus(), registry,
+            NullLogger<GatewayEgressService>.Instance, identity: identity);
+        var reader = new FakeStreamReader<EgressUp>();
+        reader.Push(new EgressUp { Hello = new Hello { GatewayId = gatewayId } });
+        reader.Complete();
+        var metadata = new Metadata();
+        foreach (var (key, value) in headers) metadata.Add(key, value);
+        try
+        {
+            await service.RunAsync(reader, new FakeStreamWriter<EgressDown>(), CancellationToken.None, metadata);
+            return null;
+        }
+        catch (RpcException e) { return e.StatusCode; }
+    }
+
+    [Fact]
+    public async Task Connect_IdentityEnforced_AcceptsOnlyTheCertifiedGateway()
+    {
+        var enforced = new GatewayIdentityOptions { Enforce = true };
+        Assert.Null(await HelloAsync(new(), enforced, "gw-1", ("X-Gateway-Id", "gw-1")));
+        Assert.Equal(StatusCode.PermissionDenied, await HelloAsync(new(), enforced, "gw-1", ("X-Gateway-Id", "gw-2")));
+        Assert.Equal(StatusCode.PermissionDenied, await HelloAsync(new(), enforced, "gw-1"));
+        Assert.Equal(StatusCode.PermissionDenied, await HelloAsync(new(), enforced, "gw-1", ("X-Gateway-Id", "gw-1"), ("X-Gateway-Id", "gw-2")));
+
+        var traefik = new GatewayIdentityOptions { Enforce = true, HeaderName = TrustedGatewayIdentity.TraefikCertInfoHeader };
+        Assert.Null(await HelloAsync(new(), traefik, "gw-1", (traefik.HeaderName, "Subject%3D%22CN%3Dgw-1%22")));
+        // The plain header is not a fallback once the certificate info header is the trusted one.
+        Assert.Equal(StatusCode.PermissionDenied, await HelloAsync(new(), traefik, "gw-1", ("X-Gateway-Id", "gw-1")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Connect_IdentityNotEnforced_AcceptsAnyHello(bool configured)
+        => Assert.Null(await HelloAsync(new(), configured ? new GatewayIdentityOptions() : null, "gw-1", ("X-Gateway-Id", "gw-2")));
+
+    [Fact]
+    public async Task Connect_RefusedImpersonator_DoesNotSupersedeTheRealGateway()
+    {
+        var registry = new GatewayConnectionRegistry();
+        var real = registry.Register("gw-1");
+
+        Assert.Equal(StatusCode.PermissionDenied,
+            await HelloAsync(registry, new GatewayIdentityOptions { Enforce = true }, "gw-1", ("X-Gateway-Id", "gw-2")));
+
+        Assert.False(real.IsSuperseded);
+        Assert.True(registry.IsConnected("gw-1"));
     }
 
     [Fact]

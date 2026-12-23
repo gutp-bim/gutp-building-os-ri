@@ -1,6 +1,7 @@
 using BuildingOS.GatewayBridge.Infrastructure;
 using BuildingOS.GatewayBridge.Mapping;
 using BuildingOS.GatewayBridge.Protos;
+using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.Shared.Infrastructure.Oss;
 using Grpc.Core;
 
@@ -16,25 +17,31 @@ namespace BuildingOS.GatewayBridge.Services;
 /// heartbeat (<paramref name="status"/>) on <paramref name="heartbeat"/>'s cadence so the admin UI can
 /// show true connected/disconnected. Both are optional (null in unit tests) and best-effort — a KV
 /// hiccup never affects command routing.
+///
+/// <paramref name="identity"/> (GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY) binds the Hello's gateway id to the client
+/// certificate the mTLS ingress verified. Without it any peer trusted by the ingress can name another gateway:
+/// the supersede policy then closes that gateway's stream and hands its device-control commands to the caller.
 /// </summary>
 public sealed class GatewayEgressService(
     IEgressCommandBus bus,
     GatewayConnectionRegistry registry,
     ILogger<GatewayEgressService> logger,
     IGatewayConnectionStatusStore? status = null,
-    GatewayHeartbeatOptions? heartbeat = null) : Protos.GatewayEgress.GatewayEgressBase
+    GatewayHeartbeatOptions? heartbeat = null,
+    GatewayIdentityOptions? identity = null) : Protos.GatewayEgress.GatewayEgressBase
 {
     public override Task Connect(
         IAsyncStreamReader<EgressUp> requestStream,
         IServerStreamWriter<EgressDown> responseStream,
         ServerCallContext context)
-        => RunAsync(requestStream, responseStream, context.CancellationToken);
+        => RunAsync(requestStream, responseStream, context.CancellationToken, context.RequestHeaders);
 
     /// <summary>Transport-agnostic core (testable without a live gRPC channel / NATS).</summary>
     internal async Task RunAsync(
         IAsyncStreamReader<EgressUp> requestStream,
         IServerStreamWriter<EgressDown> responseStream,
-        CancellationToken ct)
+        CancellationToken ct,
+        Metadata? headers = null)
     {
         if (!await requestStream.MoveNext(ct).ConfigureAwait(false)) return;
         var first = requestStream.Current;
@@ -42,6 +49,23 @@ public sealed class GatewayEgressService(
             throw new RpcException(new Status(StatusCode.InvalidArgument, "first frame must be Hello with gateway_id"));
 
         var gatewayId = first.Hello.GatewayId;
+
+        // Before Register: a refused peer must not supersede the real gateway's stream.
+        if (identity is { Enforce: true })
+        {
+            var trusted = TrustedGatewayIdentity.Resolve(
+                (headers ?? []).Where(e => !e.IsBinary && string.Equals(e.Key, identity.HeaderName, StringComparison.OrdinalIgnoreCase)).Select(e => e.Value),
+                identity.HeaderName);
+            var decision = GatewayIdentityPolicy.Check(identity.Enforce, trusted, gatewayId);
+            if (decision != GatewayIdentityDecision.Allow)
+            {
+                logger.LogWarning(
+                    "Egress: gateway identity check failed ({Reason}) — Hello gateway '{Gateway}' vs trusted '{Trusted}', refusing the stream",
+                    decision == GatewayIdentityDecision.RejectMissingIdentity ? "identity_missing" : "identity_mismatch",
+                    gatewayId, trusted ?? "(none)");
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "gateway_id does not match the client certificate"));
+            }
+        }
 
         // Supersede policy: always accept the connection. If the gateway already had a stream on this
         // replica (a reconnect over a still-half-open stream), Register cancels the old one's
