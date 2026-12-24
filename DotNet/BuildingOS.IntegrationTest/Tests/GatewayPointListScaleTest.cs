@@ -144,7 +144,7 @@ public class GatewayPointListScaleTest(
     /// Seeds the given scale, then measures cold (first-ever query against the freshly-seeded
     /// dataset) vs. warm (immediate repeat) full-response latency — each broken down per SPARQL query
     /// (<see cref="OxiGraphDigitalTwinDatabase.ListGatewayPointList"/> issues three: point-URI
-    /// resolution, the VALUES-constrained attribute query, the VALUES-constrained device query) plus
+    /// resolution, the gatewayId-scoped attribute query, the gatewayId-scoped device query) plus
     /// JSON serialization time measured separately — and the ETag-matched 304 path. Budgets are
     /// optional: pass null to report-only (diagnostic scales) rather than assert (the 10k regression
     /// guard).
@@ -296,7 +296,7 @@ public class GatewayPointListScaleTest(
     /// <summary>
     /// Wraps each OxiGraph HTTP round-trip and buckets it by which of
     /// <see cref="OxiGraphDigitalTwinDatabase.ListGatewayPointList"/>'s three SPARQL queries it is
-    /// (point-URI resolution / VALUES-constrained attributes / VALUES-constrained devices), so a scale
+    /// (point-URI resolution / gatewayId-scoped attributes / gatewayId-scoped devices), so a scale
     /// scenario can report a per-query time breakdown instead of only a single total.
     /// </summary>
     private sealed class QueryTimingHandler : DelegatingHandler

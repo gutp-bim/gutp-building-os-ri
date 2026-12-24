@@ -497,8 +497,12 @@ GROUP BY ?devDt ?devId ?devName ?floorDt ?floorId ?floorName ?spaceDt ?spaceId ?
     public async Task<GatewayPointEntry[]> ListGatewayPointList(string gatewayId)
     {
         // Resolve the gateway-owned point set before expanding optional attributes. A single query
-        // with all OPTIONAL joins lets OxiGraph consider every Point/Equipment pair in a large Twin;
-        // constraining detail queries with VALUES keeps work proportional to this gateway's points.
+        // with all OPTIONAL joins lets OxiGraph consider every Point/Equipment pair in a large Twin,
+        // so attributes and devices are fetched by two separate queries. Both are scoped by the same
+        // gatewayId triple as this one rather than by a VALUES list of the point IRIs: a VALUES list
+        // costs a few ms per point in OxiGraph and timed out at 30,000 points (#704). The attribute
+        // query then only touches this gateway's points; the device query also joins Equipment,
+        // so its cost still depends on OxiGraph's join order.
         var pointRows = await _client.QueryAsync($@"{Prefixes}
 SELECT ?pt ?ptId
 WHERE {{
@@ -508,9 +512,8 @@ ORDER BY ?ptId").ConfigureAwait(false);
         if (pointRows.Count == 0) return [];
 
         pointRows = pointRows.DistinctBy(row => row["pt"]).ToArray();
-        var pointUris = pointRows.Select(row => row["pt"]).ToArray();
-        var attributeTask = QueryGatewayPointAttributes(pointUris);
-        var deviceTask = QueryGatewayPointDevices(pointUris);
+        var attributeTask = QueryGatewayPointAttributes(gatewayId);
+        var deviceTask = QueryGatewayPointDevices(gatewayId);
         await Task.WhenAll(attributeTask, deviceTask).ConfigureAwait(false);
 
         var attributesByPoint = attributeTask.Result
@@ -591,13 +594,12 @@ ORDER BY ?ptId").ConfigureAwait(false);
     private static readonly Dictionary<string, string?> EmptyAttributes = new();
 
     private async Task<IReadOnlyList<IReadOnlyDictionary<string, string>>> QueryGatewayPointAttributes(
-        IReadOnlyList<string> pointUris)
+        string gatewayId)
     {
-        var values = string.Join(" ", pointUris.Select(uri => $"<{uri}>"));
         var sparql = $@"{Prefixes}
 SELECT ?pt ?prop ?value
 WHERE {{
-  VALUES ?pt {{ {values} }}
+  ?pt a <{Cls_Point}> ; <{Prop_GatewayId}> ""{EscapeStringLiteral(gatewayId)}"" .
   VALUES ?prop {{
     <{Prop_LocalId}> <{Prop_DeviceIdBacnet}> <{Prop_ObjectTypeBacnet}>
     <{Prop_InstanceNoBacnet}> <{Prop_Unit}> <{Prop_Writable}> <{Prop_DataType}>
@@ -609,13 +611,12 @@ WHERE {{
     }
 
     private async Task<IReadOnlyList<IReadOnlyDictionary<string, string>>> QueryGatewayPointDevices(
-        IReadOnlyList<string> pointUris)
+        string gatewayId)
     {
-        var values = string.Join(" ", pointUris.Select(uri => $"<{uri}>"));
         var sparql = $@"{Prefixes}
 SELECT ?pt ?devDt ?devId ?devName
 WHERE {{
-  VALUES ?pt {{ {values} }}
+  ?pt a <{Cls_Point}> ; <{Prop_GatewayId}> ""{EscapeStringLiteral(gatewayId)}"" .
   ?dev a <{Cls_Equipment}> ; <{Prop_HasPoint}> ?pt ; <{Prop_Id}> ?devId .
   BIND(?dev AS ?devDt)
   OPTIONAL {{ ?dev <{Prop_Name}> ?devName . }}
