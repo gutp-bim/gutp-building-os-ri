@@ -346,9 +346,9 @@ Docker VM の空きメモリは常時 4.65 GiB 以上あり、**ホスト逼迫�
   `OxiGraphIngestMaterializer.MaterializeAsync` は `DROP DEFAULT` の**全置換**なので、soak 中に
   API が再起動すると s19 が INSERT した 1,865 点が消え、以降のフレームは `unknown_point` で全損する
   （stale-while-revalidate のため即死せず、次の TTL リフレッシュ後に静かに始まる）。
-  シェルで `OXIGRAPH_SEED_TTL_PATH=` としても**効かない** — compose は
-  `${OXIGRAPH_SEED_TTL_PATH:-/fixtures/e2e/twin.ttl}` と書いており `:-` は空文字でも既定値に
-  フォールバックする。override ファイル側で `OXIGRAPH_SEED_TTL_PATH: ""` を明示すること。
+  シェルで `OXIGRAPH_SEED_TTL_PATH=` と空文字を渡すか、override ファイル側で
+  `OXIGRAPH_SEED_TTL_PATH: ""` を明示すること（この soak の実施時点の compose は `:-` で書かれていて
+  空文字が既定値に置き換わったため、override ファイルが必要だった。#705 で修正）。
 - **DEV_SIM の点を twin に用意すること。** sim connector の local_id は
   `sim://ahu-01/supply_air_temp` / `sim://ahu-01/fan_run` にハードコードされている
   （nexus-gateway `cmd/gateway/main.go`）。twin 側に受け皿が無いと全フレームが `unknown_point`。
