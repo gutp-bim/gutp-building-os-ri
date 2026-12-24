@@ -466,7 +466,7 @@ export type NativeBoundsV1Error = {
   message?: string | undefined;
 }
 
-export type NotMonitoredReason = 'ReleasePoint' | 'DeclaredNoTelemetry'
+export type NotMonitoredReason = 'ReleasePoint' | 'DeclaredNoTelemetry' | 'NoPeriodicInterval'
 
 export type OidcClientDetail = {
   id?: string | undefined;
@@ -673,7 +673,7 @@ export type PointHealthListResponse = {
 
 /**
  * データ健全性の軸別集計。`Suppressed` な警報は警報件数に数えない。`TotalPoints` 以下の件数は
- * 判定対象の Point だけを数え、判定対象外（#635: リリース点・`bos:reportsTelemetry false`）は
+ * 判定対象の Point だけを数え、判定対象外（#635 / #720: リリース点・`bos:reportsTelemetry false`・`sbco:interval` が `0` か `-`）は
  * `NotMonitored` に別に数える。
  */
 export type PointHealthSummaryResponse = {

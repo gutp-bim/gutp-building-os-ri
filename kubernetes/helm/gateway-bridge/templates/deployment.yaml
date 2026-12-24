@@ -42,6 +42,13 @@ spec:
               value: {{ .Values.otel.endpoint | quote }}
             - name: OTEL_SERVICE_NAME
               value: {{ .Values.otel.serviceName | quote }}
+            {{- if .Values.ingress.mtls.requireGatewayIdentity }}
+            {{- if not (and .Values.ingress.enabled .Values.ingress.mtls.enabled) }}{{ fail "ingress.mtls.requireGatewayIdentity requires ingress.enabled and ingress.mtls.enabled (no gateway could connect)" }}{{ end }}
+            - name: GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY
+              value: "true"
+            - name: GRPC_EGRESS_GATEWAY_ID_HEADER
+              value: X-Forwarded-Tls-Client-Cert-Info
+            {{- end }}
           ports:
             - name: grpc
               containerPort: {{ .Values.service.port }}
@@ -111,10 +118,14 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   entryPoints:
-    - websecure
+    - {{ .Values.ingress.entryPoint | default "websecure" }}
   routes:
     - match: "Host(`{{ .Values.ingress.host }}`)"
       kind: Rule
+      {{- if .Values.ingress.mtls.requireGatewayIdentity }}
+      middlewares:
+        - name: {{ .Release.Name }}-gateway-bridge-client-cn
+      {{- end }}
       services:
         - name: {{ .Release.Name }}-gateway-bridge
           port: {{ .Values.service.port }}
@@ -142,6 +153,21 @@ spec:
     secretNames:
       - {{ .Values.ingress.mtls.clientCaSecretName }}
     clientAuthType: RequireAndVerifyClientCert
+{{- if .Values.ingress.mtls.requireGatewayIdentity }}
+---
+# CN of the verified client certificate → X-Forwarded-Tls-Client-Cert-Info (always overwritten here).
+# Only commonName: the bridge refuses any other shape.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ .Release.Name }}-gateway-bridge-client-cn
+  namespace: {{ .Release.Namespace }}
+spec:
+  passTLSClientCert:
+    info:
+      subject:
+        commonName: true
+{{- end }}
 {{- if .Values.ingress.mtls.certManager.enabled }}
 ---
 apiVersion: cert-manager.io/v1

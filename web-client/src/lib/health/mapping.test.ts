@@ -7,6 +7,7 @@ import {
   freshnessLabel,
   healthStatusLabel,
   missingReasonLabel,
+  notMonitoredReasonLabel,
   thresholdSourceLabel,
   toHealthRow,
   type HealthRow,
@@ -313,5 +314,16 @@ describe("explainRowThreshold", () => {
     });
 
     expect(explainRowThreshold(row)).toBe("期待周期 5分 × 3.3 = 16.7分");
+  });
+});
+
+describe("notMonitoredReasonLabel (#720)", () => {
+  it("names a point with no periodic interval apart from a declared non-reporting one", () => {
+    expect(notMonitoredReasonLabel("noPeriodicInterval")).toBe(
+      "周期なし（interval が 0 か -）",
+    );
+    expect(notMonitoredReasonLabel("declaredNoTelemetry")).not.toBe(
+      notMonitoredReasonLabel("noPeriodicInterval"),
+    );
   });
 });

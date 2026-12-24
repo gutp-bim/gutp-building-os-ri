@@ -1,6 +1,7 @@
 using BuildingOS.GatewayBridge.Infrastructure;
 using BuildingOS.GatewayBridge.Mapping;
 using BuildingOS.GatewayBridge.Protos;
+using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.Shared.Infrastructure.Oss;
 using Grpc.Core;
 
@@ -16,25 +17,41 @@ namespace BuildingOS.GatewayBridge.Services;
 /// heartbeat (<paramref name="status"/>) on <paramref name="heartbeat"/>'s cadence so the admin UI can
 /// show true connected/disconnected. Both are optional (null in unit tests) and best-effort — a KV
 /// hiccup never affects command routing.
+///
+/// <paramref name="identity"/> (GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY) binds the Hello's gateway id to the client
+/// certificate the mTLS ingress verified. Without it any peer trusted by the ingress can name another gateway:
+/// the supersede policy then closes that gateway's stream and hands its device-control commands to the caller.
+///
+/// <paramref name="ownership"/>: a result is published only for a command sent to the same gateway.
 /// </summary>
 public sealed class GatewayEgressService(
     IEgressCommandBus bus,
     GatewayConnectionRegistry registry,
     ILogger<GatewayEgressService> logger,
     IGatewayConnectionStatusStore? status = null,
-    GatewayHeartbeatOptions? heartbeat = null) : Protos.GatewayEgress.GatewayEgressBase
+    GatewayHeartbeatOptions? heartbeat = null,
+    GatewayIdentityOptions? identity = null,
+    ControlOwnership? ownership = null) : Protos.GatewayEgress.GatewayEgressBase
 {
+    /// <summary>Per stream: a peer sending unknown control ids waits instead of flooding the store.</summary>
+    private const int MaxConcurrentLookups = 16;
+
+    private static readonly TimeSpan PublishTimeout = TimeSpan.FromSeconds(3);
+
+    private readonly ControlOwnership _ownership = ownership ?? new ControlOwnership();
+
     public override Task Connect(
         IAsyncStreamReader<EgressUp> requestStream,
         IServerStreamWriter<EgressDown> responseStream,
         ServerCallContext context)
-        => RunAsync(requestStream, responseStream, context.CancellationToken);
+        => RunAsync(requestStream, responseStream, context.CancellationToken, context.RequestHeaders);
 
     /// <summary>Transport-agnostic core (testable without a live gRPC channel / NATS).</summary>
     internal async Task RunAsync(
         IAsyncStreamReader<EgressUp> requestStream,
         IServerStreamWriter<EgressDown> responseStream,
-        CancellationToken ct)
+        CancellationToken ct,
+        Metadata? headers = null)
     {
         if (!await requestStream.MoveNext(ct).ConfigureAwait(false)) return;
         var first = requestStream.Current;
@@ -42,6 +59,28 @@ public sealed class GatewayEgressService(
             throw new RpcException(new Status(StatusCode.InvalidArgument, "first frame must be Hello with gateway_id"));
 
         var gatewayId = first.Hello.GatewayId;
+
+        // The id becomes a token of the NATS subjects subscribed below: a wildcard would receive the control
+        // commands of every gateway.
+        if (gatewayId.Any(c => c is '*' or '>' || char.IsWhiteSpace(c) || char.IsControl(c)))
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "gateway_id must not contain wildcards or whitespace"));
+
+        // Before Register: a refused peer must not supersede the real gateway's stream.
+        if (identity is { Enforce: true })
+        {
+            var trusted = TrustedGatewayIdentity.Resolve(
+                (headers ?? []).Where(e => !e.IsBinary && string.Equals(e.Key, identity.HeaderName, StringComparison.OrdinalIgnoreCase)).Select(e => e.Value),
+                identity.HeaderName);
+            var decision = GatewayIdentityPolicy.Check(identity.Enforce, trusted, gatewayId);
+            if (decision != GatewayIdentityDecision.Allow)
+            {
+                logger.LogWarning(
+                    "Egress: gateway identity check failed ({Reason}) — Hello gateway '{Gateway}' vs trusted '{Trusted}', refusing the stream",
+                    decision == GatewayIdentityDecision.RejectMissingIdentity ? "identity_missing" : "identity_mismatch",
+                    gatewayId, trusted ?? "(none)");
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "gateway_id does not match the client certificate"));
+            }
+        }
 
         // Supersede policy: always accept the connection. If the gateway already had a stream on this
         // replica (a reconnect over a still-half-open stream), Register cancels the old one's
@@ -64,6 +103,8 @@ public sealed class GatewayEgressService(
         // carries the current value. Null until the gateway reports one (→ sync state "unknown").
         var revisionBox = new RevisionBox();
         Task? heartbeatLoop = null;
+        var lookups = new List<Task>();
+        var lookupSlots = new SemaphoreSlim(MaxConcurrentLookups);
         try
         {
             logger.LogInformation("Gateway {GatewayId} connected (egress)", gatewayId);
@@ -93,6 +134,7 @@ public sealed class GatewayEgressService(
                     logger.LogWarning("Dropping unmappable command for gateway {GatewayId}", gatewayId);
                     return;
                 }
+                _ownership.Record(Guid.Parse(command.ControlId), gatewayId);
                 await WriteDownAsync(new EgressDown { Command = command }).ConfigureAwait(false);
             }, streamCt).ConfigureAwait(false);
 
@@ -122,8 +164,27 @@ public sealed class GatewayEgressService(
 
                     case EgressUp.MOneofCase.Result:
                         var result = up.Result;
-                        await bus.PublishResultAsync(result.ControlId, ControlCommandMapper.ToResultJson(result), streamCt)
-                            .ConfigureAwait(false);
+                        // The peer chose this id. Without the check it could report the outcome of another gateway's command.
+                        if (!Guid.TryParse(result.ControlId, out var controlId))
+                        {
+                            logger.LogWarning("Dropping a result from gateway {GatewayId}: its control_id is not a GUID", gatewayId);
+                            break;
+                        }
+                        switch (_ownership.IsOwnedHere(controlId, gatewayId))
+                        {
+                            case true:
+                                await PublishResultAsync(controlId, result, streamCt).ConfigureAwait(false);
+                                break;
+                            case false:
+                                LogNotOwned(gatewayId, controlId);
+                                break;
+                            default:
+                                // Off this loop, so a slow store holds up neither other results nor status frames.
+                                await lookupSlots.WaitAsync(streamCt).ConfigureAwait(false);
+                                lookups.RemoveAll(t => t.IsCompleted);
+                                lookups.Add(PublishIfOwnedElsewhereAsync(gatewayId, controlId, result, lookupSlots));
+                                break;
+                        }
                         break;
 
                     default:
@@ -156,6 +217,38 @@ public sealed class GatewayEgressService(
                 "Gateway {GatewayId} disconnected (egress){Reason}",
                 gatewayId,
                 connection.IsSuperseded ? " — superseded by a newer connection" : string.Empty);
+            // Results already received are still published after a disconnect; each lookup is bounded and never throws.
+            await Task.WhenAll(lookups).ConfigureAwait(false);
+        }
+    }
+
+    private Task PublishResultAsync(Guid controlId, ControlResult result, CancellationToken ct)
+        => bus.PublishResultAsync(controlId.ToString(), ControlCommandMapper.ToResultJson(result), ct);
+
+    private void LogNotOwned(string gatewayId, Guid controlId) => logger.LogWarning(
+        "Dropping a result from gateway {GatewayId} for control {ControlId}: no such command was sent to it",
+        gatewayId, controlId);
+
+    /// <summary>For a command this replica did not send. Not tied to the stream, which may end meanwhile.</summary>
+    private async Task PublishIfOwnedElsewhereAsync(string gatewayId, Guid controlId, ControlResult result, SemaphoreSlim slot)
+    {
+        try
+        {
+            if (!await _ownership.IsOwnedElsewhereAsync(controlId, gatewayId).ConfigureAwait(false))
+            {
+                LogNotOwned(gatewayId, controlId);
+                return;
+            }
+            using var timeout = new CancellationTokenSource(PublishTimeout);
+            await PublishResultAsync(controlId, result, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Result of control {ControlId} from gateway {GatewayId} could not be published", controlId, gatewayId);
+        }
+        finally
+        {
+            slot.Release();
         }
     }
 

@@ -483,6 +483,25 @@ describe("fetchPointHealthRow (#457)", () => {
     expect(row?.missingReason).toBe("gatewayDisconnected");
   });
 
+  it("#720: asks for not-monitored points too, so their detail page still shows the gateway", async () => {
+    const fetchPage = vi.fn().mockResolvedValue(
+      page([
+        {
+          pointId: "PT-1",
+          healthStatus: "notMonitored",
+          gatewayConnected: true,
+        },
+      ]),
+    );
+
+    const row = await fetchPointHealthRow("PT-1", {}, fetchPage);
+
+    expect(fetchPage).toHaveBeenCalledWith(
+      expect.objectContaining({ includeUnmonitored: true }),
+    );
+    expect(row?.gatewayConnected).toBe(true);
+  });
+
   it("returns null when no row has exactly that id (substring hits only)", async () => {
     const fetchPage = vi.fn().mockResolvedValue(page([{ pointId: "PT-10" }]));
     expect(await fetchPointHealthRow("PT-1", {}, fetchPage)).toBeNull();

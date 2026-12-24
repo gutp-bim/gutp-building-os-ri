@@ -32,7 +32,7 @@ public sealed record PointHealthListResponse(
 
 /// <summary>
 /// データ健全性の軸別集計。<c>Suppressed</c> な警報は警報件数に数えない。<c>TotalPoints</c> 以下の件数は
-/// 判定対象の Point だけを数え、判定対象外（#635: リリース点・<c>bos:reportsTelemetry false</c>）は
+/// 判定対象の Point だけを数え、判定対象外（#635 / #720: リリース点・<c>bos:reportsTelemetry false</c>・<c>sbco:interval</c> が <c>0</c> か <c>-</c>）は
 /// <c>NotMonitored</c> に別に数える。
 /// </summary>
 public sealed record PointHealthSummaryResponse(
@@ -86,7 +86,7 @@ public class TelemetryHealthController : ControllerBase
     /// <param name="tag">customTags で絞り込み。複数指定は AND、大小無視</param>
     /// <param name="q">pointId / 名前の部分一致（大小無視）</param>
     /// <param name="sort">並べ替え（worst（既定）/ lastSeen / name）</param>
-    /// <param name="includeUnmonitored">判定対象外の Point（#635: リリース点・<c>bos:reportsTelemetry false</c>）も含めるか。既定 false。<c>healthStatus=NotMonitored</c> を指定したときも含まれる</param>
+    /// <param name="includeUnmonitored">判定対象外の Point（#635 / #720: リリース点・<c>bos:reportsTelemetry false</c>・<c>sbco:interval</c> が <c>0</c> か <c>-</c>）も含めるか。既定 false。<c>healthStatus=NotMonitored</c> を指定したときも含まれる</param>
     /// <param name="limit">最大件数（1..500、既定 100）</param>
     /// <param name="offset">オフセット（既定 0）</param>
     /// <param name="ct">キャンセルトークン</param>

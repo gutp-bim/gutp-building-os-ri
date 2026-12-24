@@ -40,7 +40,7 @@ public sealed class TailMergedTelemetryStore : IWarmTelemetryStore, IMultiPointT
 
         // Parallel fetch — lake scan and tail read at the same time.
         var lakeTask = _inner.QueryAsync(pointId, start, end, ct);
-        var tailTask = TryReadTailAsync(new HashSet<string>(StringComparer.Ordinal) { pointId }, start, end, ct);
+        var tailTask = TryReadTailAsync(new HashSet<string>(StringComparer.Ordinal) { pointId }, start, end, now, ct);
         await Task.WhenAll(lakeTask, tailTask).ConfigureAwait(false);
 
         var lakeRows = lakeTask.Result;
@@ -60,9 +60,10 @@ public sealed class TailMergedTelemetryStore : IWarmTelemetryStore, IMultiPointT
         var ids = pointIds.Distinct(StringComparer.Ordinal).ToArray();
         // Decided before the lake scan, as QueryAsync does: a long scan must not age `end` out of
         // the lookback and drop the unflushed rows a request qualified for when it arrived.
-        var mergeTail = TailMergePolicy.ShouldMergeTail(end, DateTime.UtcNow, _options.LookbackSec);
+        var now = DateTime.UtcNow;
+        var mergeTail = TailMergePolicy.ShouldMergeTail(end, now, _options.LookbackSec);
         var tailTask = mergeTail
-            ? TryReadTailAsync(new HashSet<string>(ids, StringComparer.Ordinal), start, end, ct)
+            ? TryReadTailAsync(new HashSet<string>(ids, StringComparer.Ordinal), start, end, now, ct)
             : Task.FromResult(Array.Empty<ValidTelemetryData>());
         Dictionary<string, ValidTelemetryData[]> lake;
         if (_inner is IMultiPointTelemetryStore multi)
@@ -109,21 +110,27 @@ public sealed class TailMergedTelemetryStore : IWarmTelemetryStore, IMultiPointT
         => _inner.QueryLatestAsync(pointId, ct);
 
     private async Task<ValidTelemetryData[]> TryReadTailAsync(
-        IReadOnlySet<string> pointIds, DateTime start, DateTime end, CancellationToken ct)
+        IReadOnlySet<string> pointIds, DateTime start, DateTime end, DateTime now, CancellationToken ct)
     {
         try
         {
             // Read JetStream from (end - lookback) clamped to start, not from start.
             // Reading from `start` (potentially days ago) would exhaust maxMsgs with old messages
             // before reaching the recent unflushed rows we actually care about.
-            var tailSince = end.AddSeconds(-_options.LookbackSec);
+            // A future `end` counts back from now instead (#722): the unflushed rows are the ones that
+            // arrived recently, and counting from `end` would silently start the read after them.
+            var tailSince = (end < now ? end : now).AddSeconds(-_options.LookbackSec);
             if (tailSince < start) tailSince = start;
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(_options.FetchTimeout);
             var rows = await _tailReader.ReadSinceAsync(
                 tailSince, pointIds, _options.MaxMsgs, _options.FetchTimeout, timeout.Token).ConfigureAwait(false);
-            return rows;
+            // The reader has no upper bound and starts by arrival time, so apply the query's range here,
+            // inclusive on both ends as the lake scan is (#722).
+            return rows
+                .Where(r => TelemetryTimestamp.TryParseUtc(r.Datetime, out var t) && t >= start && t <= end)
+                .ToArray();
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

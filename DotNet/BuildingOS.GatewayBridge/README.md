@@ -7,7 +7,7 @@ BuildingOS.ConnectorWorker alongside the MQTT/AMQP ingress workers (gated on `GR
 
 ## Scaling & replica routing (stateless)
 
-The bridge holds **no persistent state**. A replica only subscribes to the NATS per-gateway subject
+The bridge holds **no persistent state** of its own. A replica only subscribes to the NATS per-gateway subject
 `building-os.control.request.gw.{gatewayId}` for the gateways whose egress stream it currently holds.
 Because routing to the holding replica is done by NATS (per-gateway subject fan-in), the gRPC L7 LB
 may place a BOWS connection on any replica — a command published to a gateway's subject always reaches
@@ -15,6 +15,14 @@ the replica holding that gateway's stream.
 
 Failover: if a replica dies, its subscriptions vanish with it; BOWS reconnects (to any replica) and
 that replica re-subscribes. There is nothing to drain or migrate — the durable spine is NATS.
+
+## Results are accepted only from the gateway that got the command
+
+The `control_id` of a `ControlResult` is chosen by the peer, so the bridge records which gateway each command was sent
+to and drops (with a warning) a result from any other gateway, for an unknown command, or more than an hour after the
+command. The record is kept in memory and in the NATS KV bucket `control-owner`, so a gateway that reconnects to
+another replica can still report. If JetStream is unavailable, commands and results on the same replica keep working;
+only results reported through another replica are dropped (the caller sees the result timeout).
 
 ## Multi-connection policy: supersede (last-writer-wins)
 
@@ -47,6 +55,8 @@ epoch-guarded so the superseded stream's late cleanup cannot evict the newer con
 | `GRPC_PORT` | gRPC (HTTP/2 h2c) listen port; TLS/mTLS terminates at Envoy (see #161) | `8080` |
 | `GRPC_KEEPALIVE_PING_DELAY_SEC` | HTTP/2 keepalive ping delay (idle before a ping); must be > 0, else default | `20` |
 | `GRPC_KEEPALIVE_PING_TIMEOUT_SEC` | HTTP/2 keepalive ping ack timeout before closing the connection; must be > 0, else default | `10` |
+| `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY` | Refuse a `Hello` (`PERMISSION_DENIED`) whose `gateway_id` differs from the identity the mTLS ingress verified. Set `true` in production: otherwise any certified gateway can supersede another one and receive its commands. Behind Traefik also set the header below, or the check trusts a client-sent `X-Gateway-Id`. Logged at startup | `false` |
+| `GRPC_EGRESS_GATEWAY_ID_HEADER` | Trusted header with that identity. `X-Forwarded-Tls-Client-Cert-Info` reads the CN from Traefik's `passTLSClientCert`; any other name holds the id itself | `X-Gateway-Id` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP endpoint (traces+metrics+logs). No-op when unset. | — |
 | `OTEL_SERVICE_NAME` | OTLP `service.name` | `building-os-gateway-bridge` |
 

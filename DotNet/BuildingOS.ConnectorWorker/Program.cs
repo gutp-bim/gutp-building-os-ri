@@ -1,3 +1,4 @@
+using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.ConnectorWorker.Connectors;
 using BuildingOS.ConnectorWorker.Startup;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -111,7 +112,7 @@ void LogStartup(IServiceProvider services, WorkerRole role, int? ingressGrpcPort
 
     // #296/#292: make the ingress identity-binding and hierarchy-check states observable so an
     // operator can spot the "listener up but enforcement off" misconfiguration from the logs.
-    var identity = services.GetService<IngressIdentityOptions>();
+    var identity = services.GetService<GatewayIdentityOptions>();
     var hierarchy = services.GetService<IngressHierarchyOptions>();
     var publish = services.GetService<IngressPublishOptions>();
     var missingValue = services.GetService<IngressMissingValueOptions>();

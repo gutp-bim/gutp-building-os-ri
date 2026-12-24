@@ -36,6 +36,8 @@ LB 層に gateway 親和性の状態を持たせる必要があり、レプリ�
    ack タイムアウト（レプリカ在席だが遅い）は配送済み扱いとし、結果タイムアウトをバックストップとする。出典: `CLAUDE.md`。
 6. **結果返却**: ゲートウェイの `ControlResult` は `building-os.control.result.{controlId}` に publish され、
    ApiServer 既存の `WaitForResult` が受ける。`control_id` 単位で対応づく。
+   Bridge は指令を渡した gateway を NATS KV（`control-owner`、1 時間）に記録し、別の gateway からの結果は捨てる。
+   レプリカ間で共有するので、別レプリカへの再接続後も結果を返せる。
 7. **同一ストリームへの並行 write 直列化**: down 方向（コマンド + pointlist 更新 push）の gRPC 書き込みは
    `SemaphoreSlim(1,1)` で直列化（gRPC は同一ストリームへの並行 write を許さない）。出典: `GatewayEgressService.cs`。
 8. **購読ライフサイクル**: コマンド subject と pointlist 更新 subject（`building-os.pointlist.updated.gw.{id}`）は

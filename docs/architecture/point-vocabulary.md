@@ -19,7 +19,7 @@ SBCO / Brick / REC との対応は [`standard-mapping.md`](standard-mapping.md) 
 | `unit` | `sbco:unit` | 文字列 | 表示のみ。変換しない | あり得る |
 | `scale` | `sbco:scale` | 数値 | 表示と健全性のしきい値判定でだけ `raw × scale` | あり得る（1 とみなす） |
 | `minPresValue` / `maxPresValue` | `sbco:minPresValue` / `sbco:maxPresValue` | 整数 | 制御 UI の範囲表示の予備のみ。scale 前（raw） | あり得る |
-| `interval` | `sbco:interval` | 数値（秒） | 鮮度（stale）判定のしきい値 | あり得る（システム既定） |
+| `interval` | `sbco:interval` | 数値（秒）。`0` / `-` は周期なし | 鮮度（stale）判定のしきい値。周期なしは判定の対象外（#720） | あり得る（システム既定） |
 
 どの属性も SPARQL では `OPTIONAL` で読み（`OxiGraphDigitalTwinDatabase` の `PointOptionals`）、数値に
 変換できない値は `null` になる。
@@ -132,8 +132,16 @@ twin を作る側は、次の表記に揃えることを推奨する（UCUM の 
 
 **期待する送信間隔（秒）。** データ健全性（`GET /api/v1/telemetry/health`、#183）は、最後の受信から
 `interval × 倍率`（既定 3、`/platform/settings` の `telemetry.staleIntervalMultiplier`）を過ぎた点を stale と
-判定する。`interval` が未設定・0 以下・数値でない点は、システムの既定しきい値（`StaleThresholdSeconds`）
-を使う。
+判定する。
+
+| `interval` の値 | 扱い |
+|---|---|
+| 正の数 | `interval × 倍率` を過ぎたら stale |
+| **`0` または `-`**（#720） | **周期なし。データ健全性の判定の対象外**（`NotMonitored`、理由 `NoPeriodicInterval`）。ゲートウェイが値を取りに行かない指令・設定値や、不定期に値が来るイベント型の点（テナントの問い合わせの受付など）に使う。最終受信は表示されるが、stale / missing にはならず、ヘルスイベントも出ない |
+| 未設定・負の数・数値でない | システムの既定しきい値（`StaleThresholdSeconds`）を使う |
+
+`-` は API では `0` として返る（`Point.interval`）。周期なしの判定は Point 自身の値だけで決め、機器や
+ゲートウェイの既定値には落とさない。
 
 ## 6. 未設定があり得るか
 

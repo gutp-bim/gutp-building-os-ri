@@ -1,3 +1,4 @@
+using BuildingOS.Shared.Infrastructure.Gateway;
 using Google.Protobuf;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
@@ -22,14 +23,14 @@ public class GatewayIngressServiceTest
     private static GatewayIngressService NewService(
         FakeIngressTelemetryBus bus,
         FakePointMetadataCache cache,
-        IngressIdentityOptions? identity = null,
+        GatewayIdentityOptions? identity = null,
         IngressHierarchyOptions? hierarchy = null,
         int? window = null,
         IngressMissingValueOptions? missingValue = null)
         => new(
             bus,
             cache,
-            identity ?? new IngressIdentityOptions(),
+            identity ?? new GatewayIdentityOptions(),
             hierarchy ?? new IngressHierarchyOptions(),
             NullLogger<GatewayIngressService>.Instance,
             publish: window is { } w ? new IngressPublishOptions { Window = w } : null,
@@ -688,7 +689,7 @@ public class GatewayIngressServiceTest
         spoofReader.Push(new TelemetryFrame { GatewayId = "GW001", PointId = "PT001", ValueNum = 1.0 }); // claims GW001
         spoofReader.Complete();
 
-        var identity = new IngressIdentityOptions { Enforce = true };
+        var identity = new GatewayIdentityOptions { Enforce = true };
         // See the Task.Run rationale on the sibling concurrency test above.
         var legitTask = Task.Run(() => NewService(bus, cache, identity).RunAsync(legitReader, CancellationToken.None, trustedGatewayId: "GW002"));
         var spoofTask = Task.Run(() => NewService(bus, cache, identity).RunAsync(spoofReader, CancellationToken.None, trustedGatewayId: "GW-ATTACKER"));
@@ -767,7 +768,7 @@ public class GatewayIngressServiceTest
         reader.Push(new TelemetryFrame { GatewayId = "GW001", PointId = "PT001", ValueNum = 1.0 });
         reader.Complete();
 
-        var svc = NewService(bus, cache, new IngressIdentityOptions { Enforce = true });
+        var svc = NewService(bus, cache, new GatewayIdentityOptions { Enforce = true });
         var accepted = await svc.RunAsync(reader, CancellationToken.None, trustedGatewayId: "GW001");
 
         Assert.Equal(1L, accepted);
@@ -785,7 +786,7 @@ public class GatewayIngressServiceTest
         reader.Push(new TelemetryFrame { GatewayId = "GW001", PointId = "PT001", ValueNum = 1.0 });
         reader.Complete();
 
-        var svc = NewService(bus, cache, new IngressIdentityOptions { Enforce = true });
+        var svc = NewService(bus, cache, new GatewayIdentityOptions { Enforce = true });
         var accepted = await svc.RunAsync(reader, CancellationToken.None, trustedGatewayId: "GW-ATTACKER");
 
         Assert.Equal(0L, accepted);
@@ -802,7 +803,7 @@ public class GatewayIngressServiceTest
         reader.Push(new TelemetryFrame { GatewayId = "GW001", PointId = "PT001", ValueNum = 1.0 });
         reader.Complete();
 
-        var svc = NewService(bus, cache, new IngressIdentityOptions { Enforce = true });
+        var svc = NewService(bus, cache, new GatewayIdentityOptions { Enforce = true });
         var accepted = await svc.RunAsync(reader, CancellationToken.None, trustedGatewayId: null);
 
         Assert.Equal(0L, accepted);
@@ -820,7 +821,7 @@ public class GatewayIngressServiceTest
         reader.Push(new TelemetryFrame { GatewayId = "GW001", PointId = "PT001", ValueNum = 1.0 });
         reader.Complete();
 
-        var svc = NewService(bus, cache, new IngressIdentityOptions { Enforce = false });
+        var svc = NewService(bus, cache, new GatewayIdentityOptions { Enforce = false });
         var accepted = await svc.RunAsync(reader, CancellationToken.None, trustedGatewayId: "GW-ANY");
 
         Assert.Equal(1L, accepted);
@@ -1057,7 +1058,7 @@ public class GatewayIngressServiceTest
 
         var recordingLogger = new RecordingLogger<GatewayIngressService>();
         var svc = new GatewayIngressService(
-            bus, cache, new IngressIdentityOptions(), new IngressHierarchyOptions(), recordingLogger);
+            bus, cache, new GatewayIdentityOptions(), new IngressHierarchyOptions(), recordingLogger);
 
         var fallbackCount = await RunCapturingFallbackCountAsync("GW-TS-MISSING",
             () => svc.RunAsync(reader, CancellationToken.None));

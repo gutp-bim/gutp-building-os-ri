@@ -44,9 +44,16 @@ autoscaling:
 ingress:
   enabled: false
   host: gateway-bridge.example.com
+  # Traefik v3 cuts a stream after 60 s by default. Use an entryPoint with respondingTimeouts.readTimeout: 0
+  # for gateways (docs/operations/oss-gateway-security-ops.md §2).
+  entryPoint: websecure
   tlsSecretName: gateway-bridge-tls
   mtls:
     enabled: false
+    # Bind the gateway_id a peer claims to its client certificate (CN = gateway_id): attaches Traefik's
+    # passTLSClientCert and sets GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY. Requires enabled: true. Off by
+    # default because gateways whose certificate CN is not their gateway_id would be refused.
+    requireGatewayIdentity: false
     serverSecretName: gateway-bridge-server-tls
     clientCaSecretName: gateway-bridge-client-ca
     certManager:

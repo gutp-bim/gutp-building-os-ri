@@ -1,3 +1,4 @@
+using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.ConnectorWorker.Connectors;
 using BuildingOS.ConnectorWorker.Infrastructure.DeviceControlHandler;
 using BuildingOS.ConnectorWorker.Startup;
@@ -180,7 +181,7 @@ public class ConnectorWorkerServiceCollectionExtensionsTest
         // Optional ctor parameter: activation succeeds with no verifier and yields null (fail-closed path).
         using var offProvider = new ServiceCollection()
             .AddSingleton(Mock.Of<IIngressTelemetryBus>()).AddSingleton(Mock.Of<IPointMetadataCache>())
-            .AddSingleton(new IngressIdentityOptions()).AddSingleton(new IngressHierarchyOptions())
+            .AddSingleton(new GatewayIdentityOptions()).AddSingleton(new IngressHierarchyOptions())
             .AddLogging().BuildServiceProvider();
         Assert.NotNull(ActivatorUtilities.CreateInstance<GatewayIngressService>(offProvider));
 
@@ -202,7 +203,7 @@ public class ConnectorWorkerServiceCollectionExtensionsTest
             Assert.Contains(on.Services, d => d.ServiceType == typeof(RunContextVerifier));
             using var provider = new ServiceCollection()
                 .AddSingleton(Mock.Of<IIngressTelemetryBus>()).AddSingleton(Mock.Of<IPointMetadataCache>())
-                .AddSingleton(new IngressIdentityOptions()).AddSingleton(new IngressHierarchyOptions())
+                .AddSingleton(new GatewayIdentityOptions()).AddSingleton(new IngressHierarchyOptions())
                 .AddLogging()
                 .AddSingleton((RunContextVerifier)on.Services.Single(d => d.ServiceType == typeof(RunContextVerifier)).ImplementationInstance!)
                 .BuildServiceProvider();

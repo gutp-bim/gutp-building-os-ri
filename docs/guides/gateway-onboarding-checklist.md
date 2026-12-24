@@ -62,8 +62,8 @@
   Helm チャートは既定でこれを満たします(umbrella `building-os` の一般 IngressRoute と
   `api-server` チャートの IngressRoute の全ルートに `strip-gateway-id` Middleware を付与)。
   **独自の Ingress / IngressRoute / 別の L7 プロキシを足す場合は、同じ除去を必ず入れてください。**
-  ヘッダ名を変える場合は Helm の `ingress.gatewayIdHeader`・`GRPC_INGRESS_GATEWAY_ID_HEADER`・
-  Ingress の注入設定を揃えます。
+  Helm の `ingress.gatewayIdHeader` は `X-Gateway-Id` のまま変えません(ApiServer が読む唯一のヘッダ。
+  gRPC 側の `GRPC_{INGRESS,EGRESS}_GATEWAY_ID_HEADER` を変えても連動させない)。
   詳細: [oss-gateway-pointlist-sync.md](../architecture/oss-gateway-pointlist-sync.md)の「トラスト境界」節。
 
 ## スループットと stream 分割（#625）

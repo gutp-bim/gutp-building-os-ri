@@ -49,7 +49,7 @@ export type HealthRow = {
   thresholdSource: ThresholdSource;
   /** 欠測の理由。欠測でない行は null。 */
   missingReason: MissingReason | null;
-  /** 判定対象外の理由（#635）。監視している行は null。 */
+  /** 判定対象外の理由（#635 / #720）。監視している行は null。 */
   notMonitoredReason: NotMonitoredReason | null;
   value: number | null;
   violated: AlarmBound | null;
@@ -228,6 +228,8 @@ export function notMonitoredReasonLabel(
       return "リリース点（制御専用）";
     case "declaredNoTelemetry":
       return "値を送らない点（ツインで宣言）";
+    case "noPeriodicInterval":
+      return "周期なし（interval が 0 か -）";
     case null:
       return DASH;
   }

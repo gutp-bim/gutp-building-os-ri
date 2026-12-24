@@ -153,6 +153,29 @@ public class GatewayBridgeEgressNatsTest(NatsFixture fixture) : IntegrationTestB
         }
     }
 
+    [Fact]
+    public async Task ControlOwner_IsSharedBetweenReplicas()
+    {
+        var (nats, js) = await fixture.CreateJetStreamAsync();
+        await using var _ = nats;
+        var control = Guid.NewGuid();
+
+        await new NatsKvControlOwnerStore(js).PutAsync(control, "gw-1", CancellationToken.None);
+
+        var otherReplica = new NatsKvControlOwnerStore(js);
+        Assert.Equal("gw-1", await otherReplica.GetAsync(control, CancellationToken.None));
+        Assert.Null(await otherReplica.GetAsync(Guid.NewGuid(), CancellationToken.None));
+
+        await using var ownership = new ControlOwnership(otherReplica);
+        Assert.True(await ownership.IsOwnedElsewhereAsync(control, "gw-1"));
+        Assert.False(await ownership.IsOwnedElsewhereAsync(control, "gw-2"));
+
+        // The bucket disappears under running replicas (NATS restored empty): the next command brings it back.
+        await js.DeleteStreamAsync("KV_control-owner");
+        await using (var sender = new ControlOwnership(otherReplica)) sender.Record(control, "gw-1");
+        Assert.Equal("gw-1", await otherReplica.GetAsync(control, CancellationToken.None));
+    }
+
     private static async Task<string> PublishUntilReceived(
         NATS.Client.Core.NatsConnection conn, string subject, string payload, TaskCompletionSource<string> received)
     {

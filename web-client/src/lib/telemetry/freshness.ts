@@ -13,7 +13,11 @@
 /** Registry default for `telemetry.staleThresholdSeconds` (seconds). */
 export const DEFAULT_STALE_THRESHOLD_SECONDS = 300;
 
-export type FreshnessStatus = "fresh" | "stale" | "missing";
+/**
+ * `notMonitored` (#720): the point has no periodic interval (`sbco:interval` 0 / `-`), so its age is shown but
+ * never judged — the same decision the server's data health makes.
+ */
+export type FreshnessStatus = "fresh" | "stale" | "missing" | "notMonitored";
 
 /** A point paired with the ISO-8601 timestamp of its most recent telemetry sample (null = none). */
 export type PointLastSeen = {
@@ -32,6 +36,11 @@ export type PointLastSeen = {
    * point individually. Omit to use the caller's shared default.
    */
   thresholdSeconds?: number;
+  /**
+   * #720: the point has no periodic interval (see `hasNoPeriodicInterval`). It is classified `notMonitored`
+   * whatever its age, with the age still reported so the last receipt stays visible.
+   */
+  notMonitored?: boolean;
 };
 
 export type PointFreshness = {
@@ -61,21 +70,35 @@ export function classifyPointFreshness(
 ): PointFreshness[] {
   const nowMs = now.getTime();
 
-  return points.map(({ pointId, lastSeen, thresholdSeconds: perPoint }) => {
-    if (lastSeen === null) {
-      return { pointId, status: "missing", ageSeconds: null };
-    }
+  return points.map(
+    ({ pointId, lastSeen, thresholdSeconds: perPoint, notMonitored }) => {
+      if (notMonitored) {
+        const lastSeenMs =
+          lastSeen === null ? NaN : new Date(lastSeen).getTime();
+        return {
+          pointId,
+          status: "notMonitored",
+          ageSeconds: Number.isNaN(lastSeenMs)
+            ? null
+            : Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000)),
+        };
+      }
 
-    const lastSeenMs = new Date(lastSeen).getTime();
-    if (Number.isNaN(lastSeenMs)) {
-      return { pointId, status: "missing", ageSeconds: null };
-    }
+      if (lastSeen === null) {
+        return { pointId, status: "missing", ageSeconds: null };
+      }
 
-    const thresholdMs = (perPoint ?? thresholdSeconds) * 1000;
-    const ageMs = nowMs - lastSeenMs;
-    const status: FreshnessStatus = ageMs > thresholdMs ? "stale" : "fresh";
-    // Future timestamps (ageMs < 0) floor toward 0 rather than showing a negative age.
-    const ageSeconds = Math.max(0, Math.floor(ageMs / 1000));
-    return { pointId, status, ageSeconds };
-  });
+      const lastSeenMs = new Date(lastSeen).getTime();
+      if (Number.isNaN(lastSeenMs)) {
+        return { pointId, status: "missing", ageSeconds: null };
+      }
+
+      const thresholdMs = (perPoint ?? thresholdSeconds) * 1000;
+      const ageMs = nowMs - lastSeenMs;
+      const status: FreshnessStatus = ageMs > thresholdMs ? "stale" : "fresh";
+      // Future timestamps (ageMs < 0) floor toward 0 rather than showing a negative age.
+      const ageSeconds = Math.max(0, Math.floor(ageMs / 1000));
+      return { pointId, status, ageSeconds };
+    },
+  );
 }

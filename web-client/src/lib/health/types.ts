@@ -37,8 +37,12 @@ export type HealthStatus =
   | "fresh"
   | "notMonitored";
 
-/** 判定対象外の理由（#635）。リリース点か、ツインで `bos:reportsTelemetry false` と宣言された点か。 */
-export type NotMonitoredReason = "releasePoint" | "declaredNoTelemetry";
+/**
+ * 判定対象外の理由（#635 / #720）。リリース点か、ツインで `bos:reportsTelemetry false` と宣言された点か、
+ * `sbco:interval` が `0` か `-`（周期的に値を送らない点）か。
+ */
+export type NotMonitoredReason =
+  "releasePoint" | "declaredNoTelemetry" | "noPeriodicInterval";
 
 /** 鮮度閾値の由来（Point 個別 → 機器 → ゲートウェイ → システム既定 の解決順）。 */
 export type ThresholdSource = "point" | "device" | "gateway" | "system";
@@ -71,6 +75,7 @@ export const FRESHNESS_STATUSES: readonly FreshnessStatus[] = [
 export const NOT_MONITORED_REASONS: readonly NotMonitoredReason[] = [
   "releasePoint",
   "declaredNoTelemetry",
+  "noPeriodicInterval",
 ];
 
 export const ALARM_STATUSES: readonly AlarmStatus[] = [

@@ -177,6 +177,75 @@ public class TailMergeTest
         Assert.Single(result["p2"]);
     }
 
+    /// <summary>
+    /// #722: the tail holds what arrived recently, so its start is counted back from now when `end` is
+    /// in the future. Counting from `end` skipped the unflushed rows without an error.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 14)]
+    [InlineData(false, 24 * 60)]
+    [InlineData(true, 14)]
+    [InlineData(true, 24 * 60)]
+    public async Task Query_WhenEndInFuture_ReadsTheTailFromNowMinusLookback(bool multi, int minutesAhead)
+    {
+        var before = DateTime.UtcNow;
+        var tailReader = new CountingTailReader([Row("b", 2.0, before.AddMinutes(-5))]);
+        var store = new TailMergedTelemetryStore(
+            new FixedStore([]), tailReader, new TailMergeOptions { LookbackSec = 900 });
+
+        var result = await QueryOne(store, multi, before.AddHours(-1), before.AddMinutes(minutesAhead));
+
+        Assert.InRange(tailReader.LastSince!.Value, before.AddSeconds(-900), DateTime.UtcNow.AddSeconds(-900));
+        Assert.Equal("b", Assert.Single(result).Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Query_WhenEndInPast_ReadsTheTailFromEndMinusLookback(bool multi)
+    {
+        var end = DateTime.UtcNow.AddMinutes(-5);
+        var tailReader = new CountingTailReader([]);
+        var store = new TailMergedTelemetryStore(
+            new FixedStore([]), tailReader, new TailMergeOptions { LookbackSec = 900 });
+
+        await QueryOne(store, multi, end.AddHours(-1), end);
+
+        Assert.Equal(end.AddSeconds(-900), tailReader.LastSince);
+    }
+
+    /// <summary>#722: tail rows obey the same inclusive [start, end] range as the lake scan.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Query_DropsTailRowsOutsideTheRange(bool multi)
+    {
+        var end = DateTime.UtcNow.AddMinutes(-2);
+        var start = end.AddMinutes(-5);
+        var noTime = Row("no-time", 9.0, end);
+        noTime.Datetime = "not a timestamp";
+        var tailReader = new CountingTailReader(
+        [
+            Row("before", 1.0, start.AddTicks(-1)),
+            Row("at-start", 2.0, start),
+            Row("at-end", 3.0, end),
+            Row("after", 4.0, end.AddTicks(1)),
+            noTime,
+        ]);
+        var store = new TailMergedTelemetryStore(
+            new FixedStore([]), tailReader, new TailMergeOptions { LookbackSec = 900 });
+
+        var result = await QueryOne(store, multi, start, end);
+
+        Assert.Equal(["at-start", "at-end"], result.Select(r => r.Id));
+    }
+
+    private static async Task<ValidTelemetryData[]> QueryOne(
+        TailMergedTelemetryStore store, bool multi, DateTime start, DateTime end)
+        => multi
+            ? (await store.QueryMultiAsync(["p1"], start, end))["p1"]
+            : await store.QueryAsync("p1", start, end);
+
     // ── Helpers ─────────────────────────────────────────────────────────────
 
     private sealed class FixedStore : IWarmTelemetryStore
@@ -220,10 +289,12 @@ public class TailMergeTest
     {
         private readonly ValidTelemetryData[] _rows;
         public int CallCount { get; private set; }
+        public DateTime? LastSince { get; private set; }
         public CountingTailReader(ValidTelemetryData[] rows) => _rows = rows;
         public Task<ValidTelemetryData[]> ReadSinceAsync(DateTime since, IReadOnlySet<string> pointIds, int maxMsgs, TimeSpan timeout, CancellationToken ct)
         {
             CallCount++;
+            LastSince = since;
             return Task.FromResult(_rows.Where(r => r.PointId is not null && pointIds.Contains(r.PointId)).ToArray());
         }
     }

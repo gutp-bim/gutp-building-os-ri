@@ -1,3 +1,4 @@
+using BuildingOS.Shared.Infrastructure.Gateway;
 using Moq;
 using Microsoft.Extensions.Logging.Abstractions;
 using BuildingOS.Shared.Infrastructure.Telemetry;
@@ -91,7 +92,7 @@ public sealed class RunContextVerifierTest
             new PointMetadata("BPT-0002", "BLDG", "Temperature", "DEVICE", "GW-EXAMPLE"));
         var bad = fixture.Frame.Clone(); bad.Attributes["sim_run_id"] = "other";
         var reader = new FakeStreamReader<TelemetryFrame>(); reader.Push(bad); reader.Push(fixture.Frame); reader.Complete();
-        var service = new GatewayIngressService(bus.Object, cache.Object, new IngressIdentityOptions { Enforce = true },
+        var service = new GatewayIngressService(bus.Object, cache.Object, new GatewayIdentityOptions { Enforce = true },
             new IngressHierarchyOptions(), NullLogger<GatewayIngressService>.Instance, verifier);
         Assert.Equal(1, await service.RunAsync(reader, CancellationToken.None, "GW-EXAMPLE"));
         bus.Verify(b => b.BeginPublishAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -104,7 +105,7 @@ public sealed class RunContextVerifierTest
         var cache = new Mock<IPointMetadataCache>();
         cache.Setup(c => c.GetAsync("BPT-0002", It.IsAny<CancellationToken>())).ReturnsAsync(
             new PointMetadata("BPT-0002", "BLDG", "Temperature", "DEVICE", "GW-EXAMPLE"));
-        return (new GatewayIngressService(bus.Object, cache.Object, new IngressIdentityOptions { Enforce = true },
+        return (new GatewayIngressService(bus.Object, cache.Object, new GatewayIdentityOptions { Enforce = true },
             new IngressHierarchyOptions(), NullLogger<GatewayIngressService>.Instance, verifier), bus);
     }
 

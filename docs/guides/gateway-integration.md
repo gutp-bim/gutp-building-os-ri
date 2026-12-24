@@ -60,6 +60,8 @@ ingress と egress は**別サービス・別ストリーム・別スケール�
   いない（gateway 未接続）と no-responders → API は**結果タイムアウトを待たず 503**。
 - `ControlCommand` は point-id 正準（`control_id` + `point_id` + `present_value` + `priority`）。ゲートウェイが
   `point_id` → BACnet object/instance を共有 point list でローカル解決。
+- `ControlResult` は、**その指令を受け取った gateway が 1 時間以内に返したものだけ**を受け付ける。`control_id` は受け取った値を
+  そのまま返す。それ以外は Bridge が警告を残して捨てる（ストリームは切れない）。別のレプリカにつなぎ直した後でも返せる。
 
 > ローカル開発: ingress と egress は**別ポート**（5051 / 5052）です。参照ゲートウェイの E2E は
 > `E2E_BOS_EGRESS_ADDR=localhost:5052`。本番は ingress LB が gRPC service path

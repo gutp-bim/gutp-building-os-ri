@@ -10,6 +10,21 @@ publishes images for (`v*.*.*`).
 
 ## [Unreleased]
 
+### Security
+
+- **GatewayEgress can bind a gateway's claimed id to its client certificate (opt-in).** Any gateway with a
+  certificate from the trusted CA could name another `gateway_id` in `Hello`, close that gateway's stream and
+  receive its device-control commands. `GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY=true` (Helm:
+  `ingress.mtls.requireGatewayIdentity`) refuses it. Both gRPC paths can now read the CN from Traefik's own
+  `passTLSClientCert` header (`GRPC_{INGRESS,EGRESS}_GATEWAY_ID_HEADER=X-Forwarded-Tls-Client-Cert-Info`), so no
+  plugin is needed. Traefik v3 cuts streams after 60 s by default: see
+  [`oss-gateway-security-ops.md`](./docs/operations/oss-gateway-security-ops.md) §2.
+- **A gateway can report results only for the commands sent to it.** GatewayBridge published any `ControlResult` it
+  received, so a gateway that knew another one's `control_id` could report that command as succeeded or failed. The
+  bridge now remembers which gateway each command went to (shared between replicas in the NATS KV bucket
+  `control-owner`, kept for one hour) and drops every other result with a warning. This check is always on; it relies
+  on the gateway identity check above to know who the peer is.
+
 ### Changed
 
 - **The local object store is RustFS 1.0.7 (was 1.0.0), and lake retention can be configured again (#492).**

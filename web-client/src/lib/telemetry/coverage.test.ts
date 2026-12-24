@@ -201,9 +201,16 @@ describe("planCoverageFetch", () => {
       kind: "unavailable",
       reason: "no-interval",
     });
-    expect(planCoverageFetch({ intervalSeconds: 0, windowEnd: END })).toEqual({
+    expect(planCoverageFetch({ intervalSeconds: -1, windowEnd: END })).toEqual({
       kind: "unavailable",
       reason: "no-interval",
+    });
+  });
+
+  it("#720: tells a declared no-period point (interval 0) apart from an unset one", () => {
+    expect(planCoverageFetch({ intervalSeconds: 0, windowEnd: END })).toEqual({
+      kind: "unavailable",
+      reason: "not-periodic",
     });
   });
 });

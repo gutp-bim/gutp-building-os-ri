@@ -34,7 +34,9 @@ describe("loadPointsFreshness", () => {
     // The server drops points a non-admin cannot read; the caller must still account for them.
     const fetchLatestBatch = vi
       .fn()
-      .mockResolvedValue([{ pointId: "B", lastSeen: ago(5) }] satisfies PointLastSeen[]);
+      .mockResolvedValue([
+        { pointId: "B", lastSeen: ago(5) },
+      ] satisfies PointLastSeen[]);
 
     const results = await loadPointsFreshness(["A", "B"], {
       now: NOW,
@@ -98,6 +100,29 @@ describe("loadPointsFreshness", () => {
       ["SLOW", "fresh"],
       ["NOINT", "fresh"],
     ]);
+  });
+
+  it("does not judge a point whose expected interval is 0 (#720)", async () => {
+    // EV has no periodic interval (sbco:interval 0 / "-"): an hour of silence is not stale.
+    const fetchLatestBatch = vi
+      .fn()
+      .mockResolvedValue([
+        { pointId: "EV", lastSeen: ago(3600) },
+      ] satisfies PointLastSeen[]);
+
+    const [r] = await loadPointsFreshness(["EV"], {
+      now: NOW,
+      thresholdSeconds: 300,
+      intervalMultiplier: 3,
+      expectedIntervalSeconds: new Map([["EV", 0]]),
+      fetchLatestBatch,
+    });
+
+    expect(r).toEqual({
+      pointId: "EV",
+      status: "notMonitored",
+      ageSeconds: 3600,
+    });
   });
 
   it("returns an empty array for no points without calling the fetcher", async () => {

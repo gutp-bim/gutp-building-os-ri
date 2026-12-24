@@ -1,5 +1,6 @@
 using BuildingOS.GatewayBridge.Infrastructure;
 using BuildingOS.GatewayBridge.Services;
+using BuildingOS.Shared.Infrastructure.Gateway;
 using BuildingOS.Shared.Infrastructure.Oss;
 using BuildingOS.Shared.Infrastructure.Telemetry;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -46,6 +47,8 @@ builder.Services.AddSingleton<INatsJSContext>(sp => new NatsJSContext(sp.GetRequ
 // the MQTT/AMQP ingress workers; this service is the pure egress control plane.
 builder.Services.AddSingleton<GatewayConnectionRegistry>();
 builder.Services.AddSingleton<IEgressCommandBus, NatsEgressCommandBus>();
+builder.Services.AddSingleton<IControlOwnerStore, NatsKvControlOwnerStore>();
+builder.Services.AddSingleton<ControlOwnership>();
 
 // ── Cross-replica connection heartbeat (#230 Phase 2②, ADR-0004) ─────────────
 // Each live egress stream refreshes a per-gateway KV entry on GATEWAY_HEARTBEAT_INTERVAL_SEC; the
@@ -67,10 +70,20 @@ builder.Services.AddSingleton<IGatewayConnectionStatusStore>(sp => new NatsKvGat
     heartbeatTtl));
 builder.Services.AddSingleton(new GatewayHeartbeatOptions(heartbeatInterval, Environment.MachineName));
 
+// ── Gateway identity binding (the egress counterpart of #296) ─────────────────
+// Off by default like the ingress: only an mTLS ingress injects the trusted header.
+var identity = GatewayIdentityOptions.Parse(
+    builder.Configuration["GRPC_EGRESS_REQUIRE_GATEWAY_IDENTITY"],
+    builder.Configuration["GRPC_EGRESS_GATEWAY_ID_HEADER"]);
+builder.Services.AddSingleton(identity);
+
 builder.Services.AddGrpc();
 
 var app = builder.Build();
 app.MapGrpcService<GatewayEgressService>();
 app.MapGet("/", () => "BuildingOS.GatewayBridge — gRPC GatewayEgress (Connect)");
+
+app.Logger.LogInformation("gRPC egress: identity-binding={State}",
+    identity.Enforce ? $"enforced(header={identity.HeaderName})" : "off");
 
 app.Run();
