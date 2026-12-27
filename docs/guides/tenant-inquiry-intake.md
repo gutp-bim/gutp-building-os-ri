@@ -279,7 +279,7 @@ grpcurl を送り手にして確かめた。以下は当時の結果である。
 
 ## 9. 残る確認
 
-- Kubernetes の配備で、gateway id ごとのクライアント証明書（§4.4）を Portal に配る方法。
+- Kubernetes の配備で、gateway id ごとのクライアント証明書（§4.4）を Portal に配る手順の動作確認。配る方法は Portal の Helm chart に用意済みで、実際のクラスタではまだ確かめていない。
 
 ## 関連
 
