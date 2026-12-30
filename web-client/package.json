@@ -25,7 +25,7 @@
     "@connectrpc/connect-web": "^2.4.1",
     "@headlessui/react": "^2.2.10",
     "@heroicons/react": "^2.2.0",
-    "@hookform/resolvers": "^5.9.1",
+    "@hookform/resolvers": "^7.0.22",
     "@radix-ui/react-dropdown-menu": "2.2.1",
     "@types/js-cookie": "^3.0.6",
     "aspida": "^1.14.0",
