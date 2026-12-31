@@ -84,6 +84,11 @@ public sealed class TelemetryNotificationGrpcService(
             using var _ = subscription;
             logger.LogDebug("WatchLatest opened for {PointCount} point(s)", pointIds.Length);
 
+            // gRPC sends the response headers with the first message, which a point with no value yet does not have:
+            // send them now, so the client can tell "subscribed, nothing to report" from "not connected" (#735).
+            // The call takes no token, so bound it by the lifetime like the writes below.
+            await context.WriteResponseHeadersAsync([]).WaitAsync(expiry.Token).ConfigureAwait(false);
+
             // The last reading sent per point (time *and* value): the watch can re-deliver an unchanged value (a
             // reconnect replays the bucket), which is not a change — but a different value with the same timestamp is
             // one (the hot store keeps the later arrival for an equal timestamp, #625).
