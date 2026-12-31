@@ -33,7 +33,14 @@ public class TelemetryNotificationGrpcServiceTest
         protected override AuthContext AuthContextCore => new(null, new Dictionary<string, List<AuthProperty>>());
         protected override IDictionary<object, object> UserStateCore => _state;
         protected override ContextPropagationToken CreatePropagationTokenCore(ContextPropagationOptions? options) => throw new NotSupportedException();
-        protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
+        public int HeadersSent { get; private set; }
+        /// <summary>What sending the headers waits on; completed unless a test holds it.</summary>
+        public Task HeadersWrite { get; init; } = Task.CompletedTask;
+        protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders)
+        {
+            HeadersSent++;
+            return HeadersWrite;
+        }
     }
 
     private sealed class Collector : IServerStreamWriter<LatestValueEvent>
@@ -133,6 +140,52 @@ public class TelemetryNotificationGrpcServiceTest
         await call.WaitAsync(TimeSpan.FromSeconds(5)); // ends normally on client cancel
 
         Assert.Equal([(1d, true), (2d, false)], collector.Events.Select(e => (e.NumberValue, e.Snapshot)));
+        Assert.Equal(0, feed.SubscriberCount);
+    }
+
+    [Fact]
+    public async Task APointWithNoValueYet_StillGetsTheHeaders_SoTheClientKnowsItIsSubscribed()
+    {
+        // #735: gRPC sends the headers with the first message, and this point has none to send.
+        var feed = new LatestValueFeed();
+        using var cts = new CancellationTokenSource();
+        var context = new FakeCallContext(Http(), cts.Token);
+        var collector = new Collector { Target = 1, WhenCount = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+
+        var call = Service(feed, View("P1")).WatchLatest(Req("P1"), collector, context);
+        await WaitUntil(() => context.HeadersSent == 1);
+        Assert.Equal(1, feed.SubscriberCount); // a value published from here on is not missed
+        Assert.Empty(collector.Events);
+
+        feed.Publish(V("P1", 1, "2026-11-08T00:00:00Z"));
+        await collector.WhenCount.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cts.CancelAsync();
+        await call.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, context.HeadersSent);
+    }
+
+    [Fact]
+    public async Task ARefusedCall_SendsNoHeaders()
+    {
+        // Headers already sent would turn the refusal into a trailer after a 200 the client took for success.
+        var context = new FakeCallContext(Http(), default);
+        await Assert.ThrowsAsync<RpcException>(() =>
+            Service(new LatestValueFeed(), View()).WatchLatest(Req("P1"), new Collector(), context));
+        Assert.Equal(0, context.HeadersSent);
+    }
+
+    [Fact]
+    public async Task HeadersThatCannotBeSent_DoNotHoldTheStreamPastItsLifetime()
+    {
+        var feed = new LatestValueFeed();
+        var context = new FakeCallContext(Http(exp: DateTimeOffset.UtcNow.AddSeconds(2)), default)
+        {
+            HeadersWrite = Task.Delay(Timeout.Infinite),
+        };
+        var call = Service(feed, View("P1")).WatchLatest(Req("P1"), new Collector(), context);
+
+        await call.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, context.HeadersSent);
         Assert.Equal(0, feed.SubscriberCount);
     }
 
