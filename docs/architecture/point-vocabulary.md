@@ -83,6 +83,7 @@ SBCO / Brick / REC との対応は [`standard-mapping.md`](standard-mapping.md) 
   を入れる。範囲を持つ点は `bos:minValue` / `bos:maxValue` も入れる（制御値の範囲の**唯一の正本**）。
 - **値の表記:** `true` / `false`（小文字）で書く。読み取りは文字列 `"true"` との完全一致で判定するため、
   `"1"` や `"TRUE"` は `false` として扱われ、制御が拒否される。
+  リテラルの型は、文字列（`"true"`）でも真偽値（Turtle の裸の `true`、`"true"^^xsd:boolean`）でもよい。
 
 ## 3. `unit`
 

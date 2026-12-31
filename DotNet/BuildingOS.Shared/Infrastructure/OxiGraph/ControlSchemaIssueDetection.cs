@@ -29,9 +29,10 @@ internal static class ControlSchemaIssueDetection
     public static string BuildQuery(string? graph, TwinImportMode? mode)
     {
         var sbco = OxiGraphTwinAdminService.Sbco;
-        var candidate = graph is null
-            ? $"?pt a <{sbco}PointExt> ; <{sbco}writable> \"true\" ."
-            : $"GRAPH <{graph}> {{ ?pt a <{sbco}PointExt> ; <{sbco}writable> \"true\" . }}";
+        // Compare the lexical value, as the read path does: "true" (xsd:string) and true (xsd:boolean) are
+        // different RDF terms, and a twin may use either (#734).
+        var writable = $"?pt a <{sbco}PointExt> ; <{sbco}writable> ?w . FILTER(STR(?w) = \"true\")";
+        var candidate = graph is null ? writable : $"GRAPH <{graph}> {{ {writable} }}";
 
         string L(string triple) => graph is null ? triple : OxiGraphTwinAdminService.Link(graph, mode!.Value, triple);
 

@@ -98,6 +98,30 @@ public class TwinAdminOrphanPreviewTest(OxiGraphFixture oxiGraph)
         Assert.True(preview.Valid);
     }
 
+    [Theory]
+    [InlineData(TwinImportMode.Append)]
+    [InlineData(TwinImportMode.Replace)]
+    public async Task PreviewImport_ReportsAWritablePointWithoutSchema_HoweverItsWritableIsTyped(TwinImportMode mode)
+    {
+        // #734: "true" (xsd:string) and true (xsd:boolean) are different RDF terms; both allow a write.
+        const string ttl = """
+            @prefix sbco: <https://www.sbco.or.jp/ont/> .
+            @prefix bos: <http://buildingos.gutp.jp/ontology#> .
+
+            <urn:test:w-string> a sbco:PointExt ; sbco:id "W1" ; sbco:writable "true" .
+            <urn:test:w-boolean> a sbco:PointExt ; sbco:id "W2" ; sbco:writable true .
+            <urn:test:w-schema> a sbco:PointExt ; sbco:id "W3" ; sbco:writable true ; bos:dataType "number" .
+            <urn:test:r-string> a sbco:PointExt ; sbco:id "R1" ; sbco:writable "false" .
+            <urn:test:r-boolean> a sbco:PointExt ; sbco:id "R2" ; sbco:writable false .
+            <urn:test:unset> a sbco:PointExt ; sbco:id "U1" .
+            """;
+
+        var preview = await Service().PreviewImportAsync(ttl, mode);
+
+        Assert.Equal(["urn:test:w-boolean", "urn:test:w-string"], preview.ControlSchemaIssues.Select(i => i.PointId).Order());
+        Assert.Equal(2, preview.ControlSchemaIssueCount);
+    }
+
     [Fact]
     public async Task PreviewImport_Replace_JudgesTheStagedTriplesAlone()
     {
