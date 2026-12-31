@@ -411,7 +411,7 @@ public class OxiGraphTwinAdminServiceTest
             if (IsOrphanQuery(q)) return Bindings();
             if (IsControlSchemaIssueQuery(q))
             {
-                Assert.Contains($"<{Sbco}writable> \"true\"", q);
+                Assert.Contains($"<{Sbco}writable> ?w . FILTER(STR(?w) = \"true\")", q);
                 return Bindings(); // read-only points never match the writable candidate
             }
             return Bindings();
@@ -433,10 +433,10 @@ public class OxiGraphTwinAdminServiceTest
         var (graph, schemaQuery) = await CaptureControlSchemaIssueQueryAsync(TwinImportMode.Append);
 
         Assert.Contains(
-            $"GRAPH <{graph}> {{ ?pt a <{Sbco}PointExt> ; <{Sbco}writable> \"true\" . }}",
+            $"GRAPH <{graph}> {{ ?pt a <{Sbco}PointExt> ; <{Sbco}writable> ?w . FILTER(STR(?w) = \"true\") }}",
             schemaQuery);
         Assert.DoesNotContain(
-            $"UNION {{ ?pt a <{Sbco}PointExt> ; <{Sbco}writable> \"true\" . }}",
+            $"UNION {{ ?pt a <{Sbco}PointExt> ; <{Sbco}writable> ?w . FILTER(STR(?w) = \"true\") }}",
             schemaQuery);
         // ...while the schema lookups themselves may still resolve from either graph, since a newly
         // staged point's bos: schema triples could already exist in the default graph.
@@ -449,7 +449,7 @@ public class OxiGraphTwinAdminServiceTest
     {
         var (graph, schemaQuery) = await CaptureControlSchemaIssueQueryAsync(TwinImportMode.Replace);
 
-        Assert.Contains($"GRAPH <{graph}> {{ ?pt a <{Sbco}PointExt> ; <{Sbco}writable> \"true\" . }}", schemaQuery);
+        Assert.Contains($"GRAPH <{graph}> {{ ?pt a <{Sbco}PointExt> ; <{Sbco}writable> ?w . FILTER(STR(?w) = \"true\") }}", schemaQuery);
         Assert.DoesNotContain("UNION", schemaQuery);
     }
 
