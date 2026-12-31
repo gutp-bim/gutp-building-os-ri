@@ -24,6 +24,7 @@ public interface IPointListMaterializer
 public sealed class PointListMaterializer(
     IDigitalTwinDatabase digitalTwinDatabase,
     IGatewayPointListCacheStore cacheStore,
+    IServiceScopeFactory scopeFactory,
     ILogger<PointListMaterializer> logger) : IPointListMaterializer
 {
     private const int MaxConcurrentRebuilds = 8;
@@ -31,10 +32,12 @@ public sealed class PointListMaterializer(
     public async Task RebuildGatewayAsync(string gatewayId, CancellationToken ct = default)
     {
         var entries = await digitalTwinDatabase.ListGatewayPointList(gatewayId).ConfigureAwait(false);
-        await cacheStore
-            .UpsertAsync(gatewayId, PointListEtag.Compute(entries), entries, ct)
-            .ConfigureAwait(false);
+        await SaveAsync(cacheStore, gatewayId, entries, ct).ConfigureAwait(false);
     }
+
+    private static Task SaveAsync(
+        IGatewayPointListCacheStore store, string gatewayId, IReadOnlyList<GatewayPointEntry> entries, CancellationToken ct) =>
+        store.UpsertAsync(gatewayId, PointListEtag.Compute(entries), entries, ct);
 
     public async Task RebuildAllAsync(CancellationToken ct = default)
     {
@@ -46,7 +49,12 @@ public sealed class PointListMaterializer(
             await throttle.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await RebuildGatewayAsync(gatewayId, ct).ConfigureAwait(false);
+                var entries = await digitalTwinDatabase.ListGatewayPointList(gatewayId).ConfigureAwait(false);
+                // A store of its own per gateway: it wraps a scoped DbContext, which cannot run two operations at
+                // once (#736). It also keeps a failed save, and each payload, from outliving its own gateway.
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var store = scope.ServiceProvider.GetRequiredService<IGatewayPointListCacheStore>();
+                await SaveAsync(store, gatewayId, entries, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
