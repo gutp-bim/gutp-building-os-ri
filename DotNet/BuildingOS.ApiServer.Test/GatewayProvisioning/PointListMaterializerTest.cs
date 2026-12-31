@@ -2,7 +2,7 @@ using BuildingOS.Shared;
 using BuildingOS.Shared.Domain.GatewayPointListCache;
 using BuildingOS.Shared.Infrastructure;
 using BuildingOs.ApiServer.GatewayProvisioning;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
 namespace BuildingOS.ApiServer.Test.GatewayProvisioning;
@@ -16,8 +16,53 @@ public class PointListMaterializerTest
     {
         var db = new Mock<IDigitalTwinDatabase>();
         var cache = new Mock<IGatewayPointListCacheStore>();
-        var materializer = new PointListMaterializer(db.Object, cache.Object, NullLogger<PointListMaterializer>.Instance);
-        return (materializer, db, cache);
+        return (Materializer(db.Object, _ => cache.Object), db, cache);
+    }
+
+    /// <summary>Wired as in Startup: the store is scoped, like the DbContext it wraps.</summary>
+    private static PointListMaterializer Materializer(
+        IDigitalTwinDatabase db, Func<IServiceProvider, IGatewayPointListCacheStore> store)
+    {
+        var services = new ServiceCollection().AddLogging();
+        services.AddSingleton(db);
+        services.AddScoped(store);
+        services.AddScoped<PointListMaterializer>();
+        return services.BuildServiceProvider().CreateScope().ServiceProvider.GetRequiredService<PointListMaterializer>();
+    }
+
+    /// <summary>Refuses a second operation while one is running, as a DbContext does.</summary>
+    private sealed class OneAtATimeStore(System.Collections.Concurrent.ConcurrentBag<string> saved) : IGatewayPointListCacheStore
+    {
+        private int _busy;
+
+        public async Task UpsertAsync(
+            string gatewayId, string etag, IReadOnlyList<GatewayPointEntry> entries, CancellationToken ct = default)
+        {
+            if (Interlocked.Exchange(ref _busy, 1) == 1)
+                throw new InvalidOperationException("A second operation was started on this context instance");
+            await Task.Delay(20, ct);
+            saved.Add(gatewayId);
+            Volatile.Write(ref _busy, 0);
+        }
+
+        public Task<GatewayPointListCacheEntry?> GetAsync(string gatewayId, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<bool> DeleteAsync(string gatewayId, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task RebuildAllAsync_NeverSharesAStoreBetweenConcurrentRebuilds()
+    {
+        // #736: the store wraps a DbContext, which cannot run two operations at once.
+        var gateways = Enumerable.Range(1, 20).Select(i => $"GW{i:000}").ToArray();
+        var db = new Mock<IDigitalTwinDatabase>();
+        db.Setup(d => d.ListGatewayIds()).ReturnsAsync(gateways);
+        db.Setup(d => d.ListGatewayPointList(It.IsAny<string>())).ReturnsAsync([Pt("PT001")]);
+        var saved = new System.Collections.Concurrent.ConcurrentBag<string>();
+
+        await Materializer(db.Object, _ => new OneAtATimeStore(saved)).RebuildAllAsync(default);
+
+        Assert.Equal(gateways, saved.Order());
     }
 
     [Fact]
